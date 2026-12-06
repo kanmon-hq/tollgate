@@ -40,5 +40,8 @@ Thumbs.db
 # CodeBoarding
 .codeboarding/
 
+# AWS Emulator
+.aws-emulator/
+
 # Merge / Patch backups
 *.orig

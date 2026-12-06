@@ -198,3 +198,51 @@ TEST_DOTENV_KEY3='val3'
 		t.Errorf("expected val3, got %s", os.Getenv("TEST_DOTENV_KEY3"))
 	}
 }
+
+func TestLoad_DynamoDBEndpointPriorityAndTLSServerName(t *testing.T) {
+	t.Run("AWS_ENDPOINT_URL fallback", func(t *testing.T) {
+		t.Setenv("DYNAMODB_ENDPOINT", "")
+		t.Setenv("AWS_ENDPOINT_URL_DYNAMODB", "")
+		t.Setenv("AWS_ENDPOINT_URL", "https://127.0.0.1:9297")
+		t.Setenv("DYNAMODB_TLS_SERVER_NAME", "localhost")
+
+		cfg, err := Load()
+		if err != nil {
+			t.Fatalf("Load() error: %v", err)
+		}
+		if cfg.DynamoDBEndpoint != "https://127.0.0.1:9297" {
+			t.Errorf("expected DynamoDBEndpoint=https://127.0.0.1:9297, got %s", cfg.DynamoDBEndpoint)
+		}
+		if cfg.DynamoDBTLSServerName != "localhost" {
+			t.Errorf("expected DynamoDBTLSServerName=localhost, got %s", cfg.DynamoDBTLSServerName)
+		}
+	})
+
+	t.Run("AWS_ENDPOINT_URL_DYNAMODB overrides AWS_ENDPOINT_URL", func(t *testing.T) {
+		t.Setenv("DYNAMODB_ENDPOINT", "")
+		t.Setenv("AWS_ENDPOINT_URL_DYNAMODB", "https://ddb-specific:9297")
+		t.Setenv("AWS_ENDPOINT_URL", "https://127.0.0.1:9297")
+
+		cfg, err := Load()
+		if err != nil {
+			t.Fatalf("Load() error: %v", err)
+		}
+		if cfg.DynamoDBEndpoint != "https://ddb-specific:9297" {
+			t.Errorf("expected DynamoDBEndpoint=https://ddb-specific:9297, got %s", cfg.DynamoDBEndpoint)
+		}
+	})
+
+	t.Run("DYNAMODB_ENDPOINT overrides all", func(t *testing.T) {
+		t.Setenv("DYNAMODB_ENDPOINT", "http://dynamodb:8000")
+		t.Setenv("AWS_ENDPOINT_URL_DYNAMODB", "https://ddb-specific:9297")
+		t.Setenv("AWS_ENDPOINT_URL", "https://127.0.0.1:9297")
+
+		cfg, err := Load()
+		if err != nil {
+			t.Fatalf("Load() error: %v", err)
+		}
+		if cfg.DynamoDBEndpoint != "http://dynamodb:8000" {
+			t.Errorf("expected DynamoDBEndpoint=http://dynamodb:8000, got %s", cfg.DynamoDBEndpoint)
+		}
+	})
+}

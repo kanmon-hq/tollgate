@@ -67,9 +67,10 @@ type RouteConfig struct {
 
 // Config は Tollgate アプリケーション全体の環境設定
 type Config struct {
-	Port             string
-	DynamoDBEndpoint string
-	AWSRegion        string
+	Port                  string
+	DynamoDBEndpoint      string
+	DynamoDBTLSServerName string
+	AWSRegion             string
 	TableName        string
 	OpenAPIPath      string
 	DocsPath         string
@@ -105,7 +106,8 @@ type Config struct {
 func Load() (*Config, error) {
 	loadDotEnv(".env")
 	port := cmp.Or(os.Getenv("PORT"), "8000")
-	endpoint := os.Getenv("DYNAMODB_ENDPOINT")
+	endpoint := cmp.Or(os.Getenv("DYNAMODB_ENDPOINT"), os.Getenv("AWS_ENDPOINT_URL_DYNAMODB"), os.Getenv("AWS_ENDPOINT_URL"))
+	dynamoDBTLSServerName := os.Getenv("DYNAMODB_TLS_SERVER_NAME")
 	region := cmp.Or(os.Getenv("AWS_REGION"), "ap-northeast-1")
 	tableName := cmp.Or(os.Getenv("DYNAMODB_TABLE_NAME"), "TollgateAPIKeys")
 	adminAPIKey := os.Getenv("ADMIN_API_KEY")
@@ -177,9 +179,10 @@ func Load() (*Config, error) {
 	}
 
 	return &Config{
-		Port:                port,
-		DynamoDBEndpoint:    endpoint,
-		AWSRegion:           region,
+		Port:                  port,
+		DynamoDBEndpoint:      endpoint,
+		DynamoDBTLSServerName: dynamoDBTLSServerName,
+		AWSRegion:             region,
 		TableName:           tableName,
 		OpenAPIPath:         openapiPath,
 		DocsPath:            docsPath,
