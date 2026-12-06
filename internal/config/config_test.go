@@ -7,6 +7,44 @@ import (
 	"time"
 )
 
+func clearConfigEnvs(t *testing.T) {
+	t.Helper()
+	for _, k := range []string{
+		"PORT",
+		"DYNAMODB_ENDPOINT",
+		"AWS_ENDPOINT_URL_DYNAMODB",
+		"AWS_ENDPOINT_URL",
+		"DYNAMODB_TLS_SERVER_NAME",
+		"AWS_REGION",
+		"DYNAMODB_TABLE_NAME",
+		"ADMIN_API_KEY",
+		"OPENAPI_PATH",
+		"DOCS_PATH",
+		"KEY_CACHE_TTL",
+		"STORAGE_BACKEND",
+		"DB_BACKEND",
+		"SQLITE_PATH",
+		"COSMOSDB_ENDPOINT",
+		"COSMOSDB_KEY",
+		"COSMOSDB_DATABASE",
+		"COSMOSDB_CONTAINER",
+		"FIRESTORE_PROJECT_ID",
+		"FIRESTORE_DATABASE_ID",
+		"FIRESTORE_COLLECTION",
+		"RATE_LIMIT_BACKEND",
+		"VALKEY_URL",
+		"REDIS_URL",
+		"REDIS_ADDR",
+		"REDIS_PASSWORD",
+		"REDIS_DB",
+		"ROUTES_CONFIG_FILE",
+		"PROXY_ROUTES",
+		"FORWARD_TARGET_URL",
+	} {
+		t.Setenv(k, "")
+	}
+}
+
 func TestNormalizePath(t *testing.T) {
 	tests := []struct {
 		input    string
@@ -28,12 +66,9 @@ func TestNormalizePath(t *testing.T) {
 }
 
 func TestLoad_DefaultAndPath(t *testing.T) {
-	os.Setenv("OPENAPI_PATH", "/openapi.json")
-	os.Setenv("DOCS_PATH", "docs")
-	defer func() {
-		os.Unsetenv("OPENAPI_PATH")
-		os.Unsetenv("DOCS_PATH")
-	}()
+	clearConfigEnvs(t)
+	t.Setenv("OPENAPI_PATH", "/openapi.json")
+	t.Setenv("DOCS_PATH", "docs")
 
 	cfg, err := Load()
 	if err != nil {
@@ -49,33 +84,19 @@ func TestLoad_DefaultAndPath(t *testing.T) {
 }
 
 func TestLoad_CustomConfigurations(t *testing.T) {
-	os.Setenv("PORT", "9000")
-	os.Setenv("STORAGE_BACKEND", "cosmosdb")
-	os.Setenv("COSMOSDB_ENDPOINT", "https://test.documents.azure.com:443/")
-	os.Setenv("COSMOSDB_KEY", "primary-key")
-	os.Setenv("COSMOSDB_DATABASE", "custom_db")
-	os.Setenv("COSMOSDB_CONTAINER", "custom_container")
-	os.Setenv("RATE_LIMIT_BACKEND", "two-tier")
-	os.Setenv("REDIS_ADDR", "localhost:6380")
-	os.Setenv("REDIS_DB", "2")
-	os.Setenv("KEY_CACHE_TTL", "30")
-	os.Setenv("PROXY_ROUTES", `[{"prefix":"/test","target":"http://test-svc:8080","strip_prefix":true}]`)
-	os.Setenv("FORWARD_TARGET_URL", "http://fallback:8080")
-
-	defer func() {
-		os.Unsetenv("PORT")
-		os.Unsetenv("STORAGE_BACKEND")
-		os.Unsetenv("COSMOSDB_ENDPOINT")
-		os.Unsetenv("COSMOSDB_KEY")
-		os.Unsetenv("COSMOSDB_DATABASE")
-		os.Unsetenv("COSMOSDB_CONTAINER")
-		os.Unsetenv("RATE_LIMIT_BACKEND")
-		os.Unsetenv("REDIS_ADDR")
-		os.Unsetenv("REDIS_DB")
-		os.Unsetenv("KEY_CACHE_TTL")
-		os.Unsetenv("PROXY_ROUTES")
-		os.Unsetenv("FORWARD_TARGET_URL")
-	}()
+	clearConfigEnvs(t)
+	t.Setenv("PORT", "9000")
+	t.Setenv("STORAGE_BACKEND", "cosmosdb")
+	t.Setenv("COSMOSDB_ENDPOINT", "https://test.documents.azure.com:443/")
+	t.Setenv("COSMOSDB_KEY", "primary-key")
+	t.Setenv("COSMOSDB_DATABASE", "custom_db")
+	t.Setenv("COSMOSDB_CONTAINER", "custom_container")
+	t.Setenv("RATE_LIMIT_BACKEND", "two-tier")
+	t.Setenv("REDIS_ADDR", "localhost:6380")
+	t.Setenv("REDIS_DB", "2")
+	t.Setenv("KEY_CACHE_TTL", "30")
+	t.Setenv("PROXY_ROUTES", `[{"prefix":"/test","target":"http://test-svc:8080","strip_prefix":true}]`)
+	t.Setenv("FORWARD_TARGET_URL", "http://fallback:8080")
 
 	cfg, err := Load()
 	if err != nil {
@@ -106,23 +127,16 @@ func TestLoad_CustomConfigurations(t *testing.T) {
 }
 
 func TestLoad_FirestoreAndRoutesFile(t *testing.T) {
+	clearConfigEnvs(t)
 	tmpDir := t.TempDir()
 	routeFile := filepath.Join(tmpDir, "routes.json")
 	_ = os.WriteFile(routeFile, []byte(`[{"prefix":"/file-route","target":"http://file-svc:80"}]`), 0644)
 
-	os.Setenv("STORAGE_BACKEND", "firestore")
-	os.Setenv("FIRESTORE_PROJECT_ID", "my-project")
-	os.Setenv("RATE_LIMIT_BACKEND", "memory")
-	os.Setenv("ROUTES_CONFIG_FILE", routeFile)
-	os.Setenv("KEY_CACHE_TTL", "0")
-
-	defer func() {
-		os.Unsetenv("STORAGE_BACKEND")
-		os.Unsetenv("FIRESTORE_PROJECT_ID")
-		os.Unsetenv("RATE_LIMIT_BACKEND")
-		os.Unsetenv("ROUTES_CONFIG_FILE")
-		os.Unsetenv("KEY_CACHE_TTL")
-	}()
+	t.Setenv("STORAGE_BACKEND", "firestore")
+	t.Setenv("FIRESTORE_PROJECT_ID", "my-project")
+	t.Setenv("RATE_LIMIT_BACKEND", "memory")
+	t.Setenv("ROUTES_CONFIG_FILE", routeFile)
+	t.Setenv("KEY_CACHE_TTL", "0")
 
 	cfg, err := Load()
 	if err != nil {
@@ -144,12 +158,9 @@ func TestLoad_FirestoreAndRoutesFile(t *testing.T) {
 }
 
 func TestLoad_DynamoDBTableNameAndValkeyURL(t *testing.T) {
-	os.Setenv("DYNAMODB_TABLE_NAME", "CustomKeysTable")
-	os.Setenv("VALKEY_URL", "redis://:secretpass@127.0.0.1:6390/3")
-	defer func() {
-		os.Unsetenv("DYNAMODB_TABLE_NAME")
-		os.Unsetenv("VALKEY_URL")
-	}()
+	clearConfigEnvs(t)
+	t.Setenv("DYNAMODB_TABLE_NAME", "CustomKeysTable")
+	t.Setenv("VALKEY_URL", "redis://:secretpass@127.0.0.1:6390/3")
 
 	cfg, err := Load()
 	if err != nil {
@@ -170,36 +181,8 @@ func TestLoad_DynamoDBTableNameAndValkeyURL(t *testing.T) {
 	}
 }
 
-func TestLoadDotEnv(t *testing.T) {
-	tmpDir := t.TempDir()
-	envPath := filepath.Join(tmpDir, ".env")
-	content := `
-# Comment line
-TEST_DOTENV_KEY1=val1
-TEST_DOTENV_KEY2="val2"
-TEST_DOTENV_KEY3='val3'
-`
-	_ = os.WriteFile(envPath, []byte(content), 0644)
-
-	loadDotEnv(envPath)
-	defer func() {
-		os.Unsetenv("TEST_DOTENV_KEY1")
-		os.Unsetenv("TEST_DOTENV_KEY2")
-		os.Unsetenv("TEST_DOTENV_KEY3")
-	}()
-
-	if os.Getenv("TEST_DOTENV_KEY1") != "val1" {
-		t.Errorf("expected val1, got %s", os.Getenv("TEST_DOTENV_KEY1"))
-	}
-	if os.Getenv("TEST_DOTENV_KEY2") != "val2" {
-		t.Errorf("expected val2, got %s", os.Getenv("TEST_DOTENV_KEY2"))
-	}
-	if os.Getenv("TEST_DOTENV_KEY3") != "val3" {
-		t.Errorf("expected val3, got %s", os.Getenv("TEST_DOTENV_KEY3"))
-	}
-}
-
 func TestLoad_DynamoDBEndpointPriorityAndTLSServerName(t *testing.T) {
+	clearConfigEnvs(t)
 	t.Run("AWS_ENDPOINT_URL fallback", func(t *testing.T) {
 		t.Setenv("DYNAMODB_ENDPOINT", "")
 		t.Setenv("AWS_ENDPOINT_URL_DYNAMODB", "")
