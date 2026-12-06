@@ -79,7 +79,8 @@ Tollgate は、キーの永続化・月間クォータ集計・リアルタイ�
 
 ## 分散 RPM レートリミットの精度と耐障害性
 
-### 1. スライディングウィンドウの実装方式（Redis ZSET + Lua）
+### 1. スライディングウィンドウの実装方式（Redis ZSET + Lua）  
+
 固定ウィンドウ（Fixed Window）方式では、ウィンドウの切り替わり境界（例: 00:59 と 01:00）の前後で一時的に制限値の最大 2 倍のリクエストが通過してしまう「境界バースト問題」が存在する。
 
 Tollgate の Redis バックエンドでは、**Redis Sorted Set (ZSET) と Lua スクリプト**を用いたミリ秒精度のスライディングログアルゴリズムを採用している。
@@ -105,7 +106,8 @@ sequenceDiagram
 - **完全アトミック実行**: Redis サーバー内で Lua スクリプトとして一連の判定・記録・TTL 更新がアトミックに実行されるため、分散複数ノードからの並行アクセスでも競合（Race Condition）が発生しない。
 - **メモリ効率化**: 古いタイムスタンプは毎回自動削除（`ZREMRANGEBYSCORE`）され、キー自体も 60 秒 + バッファで自動失効（`PEXPIRE`）するためメモリリークが発生しない。
 
-### 2. Redis 障害時のフェイルオープン設計 (Fail-Open)
+### 2. Redis 障害時のフェイルオープン設計 (Fail-Open)  
+
 レートリミット用 Redis に一時的な接続障害やタイムアウトが発生した場合、Tollgate は **フェイルオープン（Fail-Open: `allowed=true`）** として動作する。
 
 - **可用性の最優先**: レートリミッターの一時的な障害によって、正常な正規ユーザーの全リクエストが 500/503 エラーで巻き添え停止（Fail-Closed）することを防止する。
@@ -227,7 +229,8 @@ tollgate/
 
 ## API エンドポイント一覧
 
-### 1. 管理用 API キー操作 (`/v1/admin/keys`)
+### 1. 管理用 API キー操作 (`/v1/admin/keys`)  
+
 > [!IMPORTANT]
 > `/v1/admin/*` 配下のエンドポイントはマスター管理者キー（`Authorization: Bearer <ADMIN_API_KEY>`）による認証が必須です。
 
@@ -242,17 +245,20 @@ tollgate/
 | `POST` | `/v1/admin/keys/{key_id}/rotate` | ゼロダウンタイム・キーローテーション（新キー発行 & 猶予期間設定） |
 | `DELETE` | `/v1/admin/keys/{key_id}` | API キーの物理削除・即時失効 |
 
-### 2. キー検証 API (`/v1/admin/verify`)
+### 2. キー検証 API (`/v1/admin/verify`)  
+
 | メソッド | パス | 説明 |
 | :--- | :--- | :--- |
 | `POST` | `/v1/admin/verify` | 内部サービス連携用キー検証 & レートリミット / クォータ判定（ADMIN_API_KEY 認証必須） |
 
-### 3. リバースプロキシ (`/*`)
+### 3. リバースプロキシ (`/*`)  
+
 | メソッド | パス | 説明 |
 | :--- | :--- | :--- |
 | `ANY` | `/*` | `PROXY_ROUTES` にマッチした下流サービスへ認証・ヘッダー付与して透過転送 |
 
-### 4. 運用 & オブザーバビリティ
+### 4. 運用 & オブザーバビリティ  
+
 | メソッド | パス | 説明 |
 | :--- | :--- | :--- |
 | `GET` | `/livez` | **Liveness プローブ** (プロセスの死活監視、即座に 200 返却) |
@@ -300,7 +306,8 @@ tollgate/
 
 ## クイックスタート
 
-### 前提条件
+### 前提条件  
+
 - Docker / nerdctl & Docker Compose
 - （ローカル実行時）Go 1.27+
 
@@ -308,7 +315,8 @@ tollgate/
 
 必要なバックエンドエンジンのみを `--profile` で指定して起動する（不要なコンテナは起動しない）。
 
-#### パターン A: DynamoDB Local + インメモリレートリミット
+#### パターン A: DynamoDB Local + インメモリレートリミット  
+
 ```bash
 # 1. 環境変数の準備
 cp .env.example .env
@@ -324,30 +332,37 @@ curl -i http://localhost:8080/livez
 curl -i http://localhost:8080/readyz
 ```
 
-#### パターン B: DynamoDB + Valkey (または Redis) レートリミット
+#### パターン B: DynamoDB + Valkey (または Redis) レートリミット  
+
 ```bash
 RATE_LIMIT_BACKEND=valkey nerdctl compose --profile dynamodb --profile valkey up -d --build
 ```
 
-#### パターン C: DynamoDB Admin UI も合わせて起動する場合
+#### パターン C: DynamoDB Admin UI も合わせて起動する場合  
+
 ```bash
 nerdctl compose --profile dynamodb --profile dynamodb-admin up -d
-```
+```  
+
 - **DynamoDB Admin UI**: `http://localhost:8001`
 
-#### パターン D: SQLite + インメモリ (外部 DB/キャッシュ コンテナ一切不要・最軽量)
+#### パターン D: SQLite + インメモリ (外部 DB/キャッシュ コンテナ一切不要・最軽量)  
+
 ```bash
 STORAGE_BACKEND=sqlite nerdctl compose up -d --build
 ```
 
-#### パターン E: Prometheus & Grafana メトリクス監視付きで起動する場合
+#### パターン E: Prometheus & Grafana メトリクス監視付きで起動する場合  
+
 ```bash
 nerdctl compose --profile dynamodb --profile monitor up -d
-```
+```  
+
 - **Grafana ダッシュボード**: `http://localhost:3000` (ログイン不要・Tollgate Overview ダッシュボード自動読み込み)
 - **Prometheus Web UI**: `http://localhost:9090`
 
-#### パターン F: AWS Emulator (公式ローカル AWS エミュレーター) で起動する場合
+#### パターン F: AWS Emulator (公式ローカル AWS エミュレーター) で起動する場合  
+
 ```bash
 DYNAMODB_ENDPOINT=https://aws-emulator:9297 \
 AWS_SHARED_CREDENTIALS_FILE=/aws-emulator/9297/emulator_credentials \
@@ -357,6 +372,7 @@ docker compose --profile aws-emulator up -d --build tollgate mock-server aws-emu
 ```
 
 AWS Emulator のみ単体で起動し、ホスト側の AWS CLI / SDK / ローカル実行の Tollgate から接続する場合:
+
 ```bash
 docker compose -f compose.aws-emulator.yaml up -d --build
 
@@ -397,6 +413,7 @@ curl -X POST http://localhost:8080/v1/admin/keys \
 ```
 
 **レスポンス**:
+
 ```json
 {
   "key_id": "55d20ba0-d2e7-495b-a1c9-af33bfdf8f55",
@@ -411,6 +428,7 @@ curl -X POST http://localhost:8080/v1/admin/keys \
   "raw_key": "tlge-live-ca20ceeb4561aef616268e2716ebb264"
 }
 ```
+
 > [!IMPORTANT]
 > `raw_key` はキー生成時に 1 度だけ返却されます。安全なシークレットストアへ保管してください。
 
@@ -471,12 +489,12 @@ go run ./cmd/bench/main.go -url http://localhost:8080/billing/test -key <API_KEY
 | `-url` | `""` (未指定) | 外部ターゲット URL。未指定時は最速インプロセスサーバーを自動起動して測定 |
 | `-key` | `""` | 外部ターゲット URL に送信する Bearer API キー |
 
-#### 測定項目
+#### 測定項目  
+
 - **スループット**: 秒間リクエスト処理数 (RPS)
 - **レイテンシ分布**: Min / p50 / p90 / p99 / Max (ミリ秒)
 - **成否ステータス内訳**: 200 OK / 429 Too Many Requests / 5xx エラー / コネクション切断数
 - **リソース消費統計**: テスト前後のメモリ使用量 (`Alloc`, `Sys`, `NumGC`) およびアクティブ Goroutine 数
-
 
 ---
 

@@ -27,11 +27,13 @@ Tollgate への貢献をご検討いただきありがとうございます！
 
 ## 開発ワークフロー
 
-### 1. Issue の作成
+### 1. Issue の作成  
+
 - バグの報告や新機能の提案を行う場合は、まず [GitHub Issues](https://github.com/kanmon-hq/tollgate/issues) を作成してください。
 - 既存の Issue や PR で類似の議論がないか事前に確認してください。
 
-### 2. ブランチ戦略
+### 2. ブランチ戦略  
+
 - `main` ブランチから作業用ブランチを作成してください。
 - ブランチ名は以下のプレフィックスを使用してください：
   - `feature/<機能名>`: 新機能の追加
@@ -43,13 +45,14 @@ Tollgate への貢献をご検討いただきありがとうございます！
 git checkout -b feature/dynamic-route-reload
 ```
 
-### 3. コミットメッセージ規約
+### 3. コミットメッセージ規約  
+
 コミットメッセージには [Conventional Commits](https://www.conventionalcommits.org/) 形式を採用しています。
 
 形式: `<type>(<scope>): <description>`
 
 | Type | 説明 | 例 |
-|---|---|---|
+| --- | --- | --- |
 | `feat` | 新機能の追加 | `feat(proxy): add support for websocket upgrade` |
 | `fix` | バグ修正 | `fix(dynamodb): omit empty tenant_id to prevent gsi validation error` |
 | `docs` | ドキュメントの変更 | `docs(readme): update health check endpoints to livez/readyz` |
@@ -61,7 +64,8 @@ git checkout -b feature/dynamic-route-reload
 
 ## ローカル開発環境のセットアップ
 
-### 前提ツール
+### 前提ツール  
+
 - **Go**: 1.27+ (推奨)
 - **Docker** または **nerdctl** (コンテナランタイム)
 - **Git**
@@ -87,7 +91,8 @@ cp .env.example .env
 go run cmd/server/main.go
 ```
 
-サーバーが起動したら、別ターミナルでヘルスチェックを確認します：
+サーバーが起動したら、別ターミナルでヘルスチェックを確認します：  
+
 ```bash
 curl -i http://localhost:8000/livez
 curl -i http://localhost:8000/readyz
