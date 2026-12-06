@@ -56,7 +56,7 @@
 Tollgate は、キーの永続化・月間クォータ集計・リアルタイム分間レートリミット（RPM）を用途や環境に合わせて柔軟に組み合わせて構成できる。
 
 | バックエンド | キー永続化 | 月間クォータ計数 | 分間レートリミット (RPM) | 分散スケールアウト | 外部コンテナ依存 | 推奨ユースケース |
-|:---|:---:|:---:|:---:|:---:|:---:|:---|
+| :--- | :---: | :---: | :---: | :---: | :---: | :--- |
 | **SQLite** (`modernc.org/sqlite`) | ✅ | ✅ (SQL Atomic) | ❌ | ❌ (単一ノード) | **なし (0個)** | **ローカル開発・PoC・単一バイナリ即起動** |
 | **DynamoDB** (AWS SDK v2) | ✅ | ✅ (`ADD` Atomic) | ✅ (Fixed Window) | ✅ | あり (AWS / Local) | **AWS サーバーレス・フルマネージド環境** |
 | **Azure Cosmos DB** (Azure SDK) | ✅ | ✅ (Patch/Upsert) | ❌ | ✅ | あり (Azure) | **Azure クラウド・グローバル分散環境** |
@@ -68,7 +68,7 @@ Tollgate は、キーの永続化・月間クォータ集計・リアルタイ�
 ### 推奨バックエンド構成
 
 | 構成パターン | `DB_BACKEND` | `RATE_LIMIT_BACKEND` | キャッシュ層 | 特徴・メリット |
-|:---|:---|:---|:---:|:---|
+| :--- | :--- | :--- | :---: | :--- |
 | **① ゼロ依存・スタンドアロン** | `sqlite` | `memory` | なし (ダイレクト) | **外部コンテナ一切不要**。バイナリ 1 本で即時起動。開発・テスト・エッジ用途に最適。 |
 | **② AWS フルマネージド構成** | `dynamodb` | `dynamodb`, `redis`, `two-tier` | あり (TTL) | インフラ運用コスト最小化。DynamoDB のみでキー管理・クォータ・RPM を完結。 |
 | **③ Azure マネージド構成** | `cosmosdb` | `redis` または `two-tier` | あり (TTL) | Azure Cosmos DB による高速永続化 + 2段キャッシュ/Redis による高スループット制御。 |
@@ -119,7 +119,7 @@ sequenceDiagram
 > 下記は各プロジェクトの公開情報に基づく比較です。各プロジェクトの最新仕様は公式ドキュメントを参照してください。
 
 | 比較項目 | **Tollgate** | **Kong Gateway (OSS)** | **Tyk Gateway (OSS)** | **Unkey** |
-|:---|:---:|:---:|:---:|:---:|
+| :--- | :---: | :---: | :---: | :---: |
 | **ライセンス** | **MPL-2.0** | Apache 2.0 | MPL 2.0 | Apache 2.0 / BSL |
 | **最小外部依存数** | **0 個 (SQLite モード)**<br>1 個 (DynamoDB / Cosmos DB / Firestore) | 1 個〜 (PostgreSQL / DB-less) | 1 個 (Redis 必須) | 1 個〜 (MySQL 互換 DB) |
 | **単一バイナリ実行** | **✅ 完全対応** (CGO 不要) | ❌ (OpenResty/Lua 環境) | ❌ (Redis 必須) | ❌ (Docker / Node / DB 必須) |
@@ -232,7 +232,7 @@ tollgate/
 > `/v1/admin/*` 配下のエンドポイントはマスター管理者キー（`Authorization: Bearer <ADMIN_API_KEY>`）による認証が必須です。
 
 | メソッド | パス | 説明 |
-|:---|:---|:---|
+| :--- | :--- | :--- |
 | `POST` | `/v1/admin/keys` | 新規 API キー発行（平文キーは本レスポンスのみ開示） |
 | `GET` | `/v1/admin/keys` | 指定テナントの API キー一覧取得 (`?tenant_id=...`) |
 | `GET` | `/v1/admin/keys/{key_id}` | API キー詳細メタデータ取得 |
@@ -244,17 +244,17 @@ tollgate/
 
 ### 2. キー検証 API (`/v1/admin/verify`)
 | メソッド | パス | 説明 |
-|:---|:---|:---|
+| :--- | :--- | :--- |
 | `POST` | `/v1/admin/verify` | 内部サービス連携用キー検証 & レートリミット / クォータ判定（ADMIN_API_KEY 認証必須） |
 
 ### 3. リバースプロキシ (`/*`)
 | メソッド | パス | 説明 |
-|:---|:---|:---|
+| :--- | :--- | :--- |
 | `ANY` | `/*` | `PROXY_ROUTES` にマッチした下流サービスへ認証・ヘッダー付与して透過転送 |
 
 ### 4. 運用 & オブザーバビリティ
 | メソッド | パス | 説明 |
-|:---|:---|:---|
+| :--- | :--- | :--- |
 | `GET` | `/livez` | **Liveness プローブ** (プロセスの死活監視、即座に 200 返却) |
 | `GET` | `/readyz` | **Readiness プローブ** (DynamoDB 疎通確認、受付準備完了判定) |
 | `GET` | `/healthz` | **総合ヘルスチェック** (プロセス生存 + DynamoDB 疎通状態) |
@@ -269,29 +269,30 @@ tollgate/
 主要な環境変数（詳細は [`.env.example`](.env.example) を参照）：
 
 | 変数名 | デフォルト値 | 必須 | 説明 |
-|:---|:---|:---:|:---|
+| :--- | :--- | :---: | :--- |
 | `ADMIN_API_KEY` | *(空)* | 推奨 | 管理用 WebAPI (`/v1/admin/*`) を保護するマスターキー。未設定時は管理 API が 401 で遮断される (Fail-Fast) |
 | `DB_BACKEND` | `dynamodb` | 任意 | DB バックエンド (`dynamodb`, `sqlite`, `cosmosdb`, `firestore`) |
 | `SQLITE_PATH` | `./tollgate.db` | 任意 | SQLite データベースファイルパス (`DB_BACKEND=sqlite` 時) |
 | `COSMOSDB_ENDPOINT` | *(空)* | 任意 | Azure Cosmos DB エンドポイント URL (`DB_BACKEND=cosmosdb` 時) |
 | `COSMOSDB_KEY` | *(空)* | 任意 | Azure Cosmos DB プライマリ/セカンダリ キー (`DB_BACKEND=cosmosdb` 時) |
 | `COSMOSDB_DATABASE` | `tollgate` | 任意 | Azure Cosmos DB データベース名 |
-| `COSMOSDB_CONTAINER`| `api_keys` | 任意 | Azure Cosmos DB コンテナ名 |
+| `COSMOSDB_CONTAINER` | `api_keys` | 任意 | Azure Cosmos DB コンテナ名 |
 | `FIRESTORE_PROJECT_ID` | *(空)* | 任意 | Google Cloud プロジェクト ID (`DB_BACKEND=firestore` 時) |
-| `FIRESTORE_DATABASE_ID`| `(default)` | 任意 | Firestore データベース ID |
+| `FIRESTORE_DATABASE_ID` | `(default)` | 任意 | Firestore データベース ID |
 | `FIRESTORE_COLLECTION` | `api_keys` | 任意 | Firestore コレクション名 |
-| `RATE_LIMIT_BACKEND`| `memory` | 任意 | レートリミットバックエンド (`memory`, `redis` / `valkey`, `two-tier`, `dynamodb`) |
+| `RATE_LIMIT_BACKEND` | `memory` | 任意 | レートリミットバックエンド (`memory`, `redis` / `valkey`, `two-tier`, `dynamodb`) |
 | `REDIS_ADDR` | `redis:6379` | 任意 | Redis / Valkey ホスト・ポート (`RATE_LIMIT_BACKEND=redis/valkey/two-tier` 時) |
 | `REDIS_PASSWORD` | *(空)* | 任意 | Redis / Valkey 認証パスワード |
 | `REDIS_DB` | `0` | 任意 | Redis / Valkey DB 番号 |
 | `PORT` | `8000` | 任意 | HTTP サーバーのリッスンポート |
 | `AWS_REGION` | `ap-northeast-1` | 任意 | DynamoDB 接続リージョン |
-| `TABLE_NAME` | `TollgateAPIKeys` | 任意 | API キー管理用 DynamoDB テーブル名 |
-| `DYNAMODB_ENDPOINT` | *(AWS デフォルト)* | 任意 | DynamoDB Local 等のエンドポイント URL |
+| `DYNAMODB_TABLE_NAME` | `TollgateAPIKeys` | 任意 | API キー管理用 DynamoDB テーブル名 |
+| `DYNAMODB_ENDPOINT` | *(AWS デフォルト)* | 任意 | DynamoDB Local / AWS Emulator 等のエンドポイント URL (`AWS_ENDPOINT_URL_DYNAMODB`, `AWS_ENDPOINT_URL` にフォールバック) |
+| `DYNAMODB_TLS_SERVER_NAME` | *(空)* | 任意 | カスタム HTTPS エンドポイント接続時の TLS ServerName 上書き (`AWS_CA_BUNDLE` と併用し `https://aws-emulator:9297` 接続時に `localhost` を指定する用途など) |
 | `KEY_CACHE_TTL` | `10` | 任意 | キー検証メタデータのインメモリキャッシュ保持秒数 (`0` で無効化) |
 | `PROXY_ROUTES` | *(空)* | 任意 | 動的ルーティング定義 (JSON 配列文字列) |
-| `ROUTES_CONFIG_FILE`| *(空)* | 任意 | ルーティング設定ファイルのローカルパス |
-| `FORWARD_TARGET_URL`| *(空)* | 任意 | ルート未マッチ時のフォールバック先 URL (未指定時は 404) |
+| `ROUTES_CONFIG_FILE` | *(空)* | 任意 | ルーティング設定ファイルのローカルパス |
+| `FORWARD_TARGET_URL` | *(空)* | 任意 | ルート未マッチ時のフォールバック先 URL (未指定時は 404) |
 | `OPENAPI_PATH` | *(空)* | 任意 | OpenAPI 3.1 スキーマ公開パス (未指定時は非公開) |
 | `DOCS_PATH` | *(空)* | 任意 | Scalar ドキュメント UI 公開パス (未指定時は非公開) |
 
@@ -346,14 +347,33 @@ nerdctl compose --profile dynamodb --profile monitor up -d
 - **Grafana ダッシュボード**: `http://localhost:3000` (ログイン不要・Tollgate Overview ダッシュボード自動読み込み)
 - **Prometheus Web UI**: `http://localhost:9090`
 
+#### パターン F: AWS Emulator (公式ローカル AWS エミュレーター) で起動する場合
+```bash
+DYNAMODB_ENDPOINT=https://aws-emulator:9297 \
+AWS_SHARED_CREDENTIALS_FILE=/aws-emulator/9297/emulator_credentials \
+AWS_CA_BUNDLE=/aws-emulator/9297/ca.pem \
+DYNAMODB_TLS_SERVER_NAME=localhost \
+docker compose --profile aws-emulator up -d --build tollgate mock-server aws-emulator aws-emulator-init
+```
+
+AWS Emulator のみ単体で起動し、ホスト側の AWS CLI / SDK / ローカル実行の Tollgate から接続する場合:
+```bash
+docker compose -f compose.aws-emulator.yaml up -d --build
+
+export AWS_ENDPOINT_URL=https://127.0.0.1:9297
+export AWS_SHARED_CREDENTIALS_FILE=./.aws-emulator/9297/emulator_credentials
+export AWS_CA_BUNDLE=./.aws-emulator/9297/ca.pem
+export AWS_EC2_METADATA_DISABLED=true
+```
+
 ### 2. ローカル環境での起動 (Go)
 
 ```bash
 # 依存解決
 go mod download
 
-# サーバー起動
-go run cmd/server/main.go
+# サーバー起動（.env を使う場合は mise 経由で .env が自動読み込みされる）
+mise exec -- go run cmd/server/main.go
 ```
 
 ---
