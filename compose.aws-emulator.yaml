@@ -1,0 +1,22 @@
+services:
+  aws-emulator:
+    container_name: aws-emulator
+    build:
+      context: .
+      dockerfile: Dockerfile.aws-emulator
+    ports:
+      - "127.0.0.1:9297:9297"
+    environment:
+      HOME: /home/emulator
+      EMULATOR_BIND_ADDRESS: 0.0.0.0
+      EMULATOR_TELEMETRY: ${EMULATOR_TELEMETRY:-off}
+    volumes:
+      - ./.aws-emulator:/home/emulator/.aws/emulator
+    mem_limit: 2g
+    memswap_limit: 2g
+    healthcheck:
+      test: ["CMD", "curl", "-ksf", "https://127.0.0.1:9297/__admin/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 5s

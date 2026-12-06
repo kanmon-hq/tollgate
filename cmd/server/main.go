@@ -11,9 +11,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/aws/aws-sdk-go-v2/aws"
-	awsConfig "github.com/aws/aws-sdk-go-v2/config"
-	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
 	"github.com/kanmon-hq/tollgate/internal/config"
 	deliveryHttp "github.com/kanmon-hq/tollgate/internal/delivery/http"
@@ -48,28 +45,14 @@ func main() {
 		log.Printf("[tollgate] Initializing AWS DynamoDB (Region=%s, Endpoint=%s, Table=%s)",
 			cfg.AWSRegion, cfg.DynamoDBEndpoint, cfg.TableName)
 
-		var optFns []func(*awsConfig.LoadOptions) error
-		optFns = append(optFns, awsConfig.WithRegion(cfg.AWSRegion))
-
-		if cfg.DynamoDBEndpoint != "" {
-			customResolver := aws.EndpointResolverWithOptionsFunc(func(service, reg string, options ...interface{}) (aws.Endpoint, error) {
-				return aws.Endpoint{
-					PartitionID:   "aws",
-					URL:           cfg.DynamoDBEndpoint,
-					SigningRegion: cfg.AWSRegion,
-				}, nil
-			})
-			optFns = append(optFns,
-				awsConfig.WithEndpointResolverWithOptions(customResolver),
-				awsConfig.WithCredentialsProvider(credentials.NewStaticCredentialsProvider("dummy", "dummy", "")),
-			)
-		}
-
-		awsCfg, err := awsConfig.LoadDefaultConfig(context.Background(), optFns...)
+		dynamoClient, err = infraDynamo.NewClient(context.Background(), infraDynamo.ClientOptions{
+			Region:        cfg.AWSRegion,
+			Endpoint:      cfg.DynamoDBEndpoint,
+			TLSServerName: cfg.DynamoDBTLSServerName,
+		})
 		if err != nil {
 			log.Fatalf("failed to load AWS config: %v", err)
 		}
-		dynamoClient = dynamodb.NewFromConfig(awsCfg)
 	}
 
 	// 3. データベースリポジトリの初期化
