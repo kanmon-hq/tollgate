@@ -1,5 +1,5 @@
 # ─── Build Stage ─────────────────────────────────────────────────────────────
-FROM golang:1.27.3-alpine AS builder
+FROM golang:1.27-alpine AS builder
 
 WORKDIR /app
 
@@ -11,9 +11,11 @@ COPY . .
 RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o mock-server cmd/mock_server/main.go
 
 # ─── Runtime Stage ───────────────────────────────────────────────────────────
-FROM alpine:3.24
+FROM alpine:3.25
 
 WORKDIR /app
+
+RUN apk upgrade --no-cache
 
 COPY --from=builder /app/mock-server .
 
