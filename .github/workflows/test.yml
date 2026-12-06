@@ -77,7 +77,7 @@ jobs:
             echo "Attempt $i: waiting 2s..."
             sleep 2
           done
-          docker compose logs tollgate
+          docker compose --profile dynamodb logs dynamodb dynamodb-init tollgate
           exit 1
 
       - name: Run E2E Contract Tests against Real Containers

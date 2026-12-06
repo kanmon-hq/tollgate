@@ -100,6 +100,16 @@ services:
     entrypoint: [ "/bin/sh", "-c" ]
     command:
       - |
+        set -e
+        i=0
+        until aws dynamodb list-tables --endpoint-url http://dynamodb:8000 > /dev/null 2>&1; do
+          i=$$((i + 1))
+          if [ "$$i" -ge 30 ]; then
+            echo "dynamodb did not become ready in time" >&2
+            exit 1
+          fi
+          sleep 1
+        done
         aws dynamodb describe-table --table-name TollgateAPIKeys --endpoint-url http://dynamodb:8000 > /dev/null 2>&1 || \
         aws dynamodb create-table \
           --table-name TollgateAPIKeys \
@@ -154,6 +164,16 @@ services:
     entrypoint: [ "/bin/sh", "-c" ]
     command:
       - |
+        set -e
+        i=0
+        until [ -s /aws-emulator/9297/emulator_credentials ] && aws dynamodb list-tables --endpoint-url https://aws-emulator:9297 --no-verify-ssl > /dev/null 2>&1; do
+          i=$$((i + 1))
+          if [ "$$i" -ge 30 ]; then
+            echo "aws-emulator did not become ready in time" >&2
+            exit 1
+          fi
+          sleep 1
+        done
         aws dynamodb describe-table --table-name TollgateAPIKeys --endpoint-url https://aws-emulator:9297 --no-verify-ssl > /dev/null 2>&1 || \
         aws dynamodb create-table \
           --table-name TollgateAPIKeys \
