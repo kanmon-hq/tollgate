@@ -50,7 +50,7 @@ Positioned in front of microservices and public APIs, Tollgate centralizes clien
 
 ## Architecture
 
-```
+```text
 [ Client / Web Browser / Mobile App / External Service ]
                       │
                       │  Authorization: Bearer tlge-live-...
@@ -78,11 +78,12 @@ Positioned in front of microservices and public APIs, Tollgate centralizes clien
 
 ## API Reference
 
-### 1. Key Management API (`/v1/admin/keys`)
+### 1. Key Management API (`/v1/admin/keys`)  
+
 Requires master administrative secret in `Authorization: Bearer <ADMIN_API_KEY>` or `X-Admin-Key`.
 
 | Method | Endpoint | Description |
-|:---|:---|:---|
+| :--- | :--- | :--- |
 | `POST` | `/v1/admin/keys` | Create a new API key (returns plain-text key once) |
 | `GET` | `/v1/admin/keys` | List API keys (supports `tenant_id` and `service_id` filters) |
 | `GET` | `/v1/admin/keys/{key_id}` | Retrieve key metadata |
@@ -93,19 +94,22 @@ Requires master administrative secret in `Authorization: Bearer <ADMIN_API_KEY>`
 | `DELETE` | `/v1/admin/keys/{key_id}` | Permanently delete and invalidate key |
 | `POST` | `/v1/admin/tenants/{tenant_id}/revoke` | Bulk revoke all keys for a tenant (idempotent offboarding) |
 
-### 2. Key Verification API (`/v1/admin/verify`)
+### 2. Key Verification API (`/v1/admin/verify`)  
+
 | Method | Endpoint | Description |
-|:---|:---|:---|
+| :--- | :--- | :--- |
 | `POST` | `/v1/admin/verify` | Direct verification and quota consumption endpoint for backend services |
 
-### 3. Reverse Proxy (`/*`)
+### 3. Reverse Proxy (`/*`)  
+
 | Method | Endpoint | Description |
-|:---|:---|:---|
+| :--- | :--- | :--- |
 | `ANY` | `/*` | Transparent proxy forwarding to routes defined in `PROXY_ROUTES` |
 
-### 4. Operations & Observability
+### 4. Operations & Observability  
+
 | Method | Endpoint | Description |
-|:---|:---|:---|
+| :--- | :--- | :--- |
 | `GET` | `/livez` | **Liveness probe** (instant 200 OK process health) |
 | `GET` | `/readyz` | **Readiness probe** (database connectivity health) |
 | `GET` | `/healthz` | Overall health status |
@@ -120,9 +124,13 @@ Requires master administrative secret in `Authorization: Bearer <ADMIN_API_KEY>`
 Key environment variables (see [`.env.example`](.env.example) for details):
 
 | Variable | Default | Required | Description |
-|:---|:---|:---:|:---|
+| :--- | :--- | :---: | :--- |
 | `ADMIN_API_KEY` | *(empty)* | Recommended | Master secret protecting `/v1/admin/*`. Rejects with 401 if unset (Fail-Fast) |
 | `DB_BACKEND` | `dynamodb` | Optional | Storage engine: `dynamodb`, `sqlite`, `cosmosdb`, `firestore` |
+| `AWS_REGION` | `ap-northeast-1` | Optional | AWS region for DynamoDB |
+| `DYNAMODB_TABLE_NAME` | `TollgateAPIKeys` | Optional | DynamoDB table name |
+| `DYNAMODB_ENDPOINT` | *(AWS default)* | Optional | Custom DynamoDB endpoint URL (falls back to `AWS_ENDPOINT_URL_DYNAMODB`, `AWS_ENDPOINT_URL`) |
+| `DYNAMODB_TLS_SERVER_NAME` | *(empty)* | Optional | TLS ServerName override for custom HTTPS endpoints (e.g. `localhost` when connecting to `https://aws-emulator:9297` with `AWS_CA_BUNDLE`) |
 | `SQLITE_PATH` | `./tollgate.db` | Optional | SQLite database file path (when `DB_BACKEND=sqlite`) |
 | `RATE_LIMIT_BACKEND` | `memory` | Optional | Rate limit engine: `memory`, `redis` / `valkey`, `two-tier`, `dynamodb` |
 | `REDIS_ADDR` | `redis:6379` | Optional | Redis / Valkey host & port |
@@ -149,6 +157,8 @@ export RATE_LIMIT_BACKEND="memory"
 go run ./cmd/server/main.go
 ```
 
+> If you use a `.env` file locally, run via `mise` (`mise exec -- go run ./cmd/server/main.go`, which loads `.env` via `mise.toml`) or export the variables in your shell.
+
 ### 2. Run with Docker Compose (DynamoDB + Mock Upstream)
 
 ```bash
@@ -157,7 +167,32 @@ docker compose --profile dynamodb up -d --build tollgate mock-server dynamodb dy
 # (Or using nerdctl: nerdctl compose --profile dynamodb up -d --build tollgate mock-server dynamodb dynamodb-init)
 ```
 
-### 3. Issue API Key & Send Traffic
+### 3. Run with AWS Emulator (Official Local AWS API Emulator)
+
+#### Standalone AWS Emulator (`compose.aws-emulator.yaml`)
+
+```bash
+# Build and start AWS Emulator on https://127.0.0.1:9297
+docker compose -f compose.aws-emulator.yaml up -d --build
+
+# Point local AWS CLI / SDKs / local Tollgate to the emulator
+export AWS_ENDPOINT_URL=https://127.0.0.1:9297
+export AWS_SHARED_CREDENTIALS_FILE=./.aws-emulator/9297/emulator_credentials
+export AWS_CA_BUNDLE=./.aws-emulator/9297/ca.pem
+export AWS_EC2_METADATA_DISABLED=true
+```
+
+#### Tollgate + AWS Emulator (`compose.yaml` `--profile aws-emulator`)
+
+```bash
+DYNAMODB_ENDPOINT=https://aws-emulator:9297 \
+AWS_SHARED_CREDENTIALS_FILE=/aws-emulator/9297/emulator_credentials \
+AWS_CA_BUNDLE=/aws-emulator/9297/ca.pem \
+DYNAMODB_TLS_SERVER_NAME=localhost \
+docker compose --profile aws-emulator up -d --build tollgate mock-server aws-emulator aws-emulator-init
+```
+
+### 4. Issue API Key & Send Traffic
 
 ```bash
 # 1. Create an API key
