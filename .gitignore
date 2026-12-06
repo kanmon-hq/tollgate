@@ -39,3 +39,6 @@ Thumbs.db
 
 # CodeBoarding
 .codeboarding/
+
+# Merge / Patch backups
+*.orig
