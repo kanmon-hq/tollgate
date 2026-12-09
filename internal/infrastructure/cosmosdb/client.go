@@ -38,6 +38,7 @@ type cosmosItem struct {
 	LastUsedAt        *time.Time           `json:"last_used_at,omitempty"`
 	Rotation          *entity.RotationMeta `json:"rotation_meta,omitempty"`
 	ExpiresAt         *int64               `json:"expires_at,omitempty"`
+	TTLSeconds        int64                `json:"ttl_seconds,omitempty"`
 	CreatedAt         string               `json:"created_at"`
 	UpdatedAt         string               `json:"updated_at"`
 }
@@ -62,6 +63,7 @@ func toCosmosItem(k *entity.APIKey) *cosmosItem {
 		LastUsedAt:        k.LastUsedAt,
 		Rotation:          k.Rotation,
 		ExpiresAt:         k.ExpiresAt,
+		TTLSeconds:        k.TTLSeconds,
 		CreatedAt:         k.CreatedAt,
 		UpdatedAt:         k.UpdatedAt,
 	}
@@ -90,6 +92,7 @@ func fromCosmosItem(item *cosmosItem) *entity.APIKey {
 		LastUsedAt:        item.LastUsedAt,
 		Rotation:          item.Rotation,
 		ExpiresAt:         item.ExpiresAt,
+		TTLSeconds:        item.TTLSeconds,
 		CreatedAt:         item.CreatedAt,
 		UpdatedAt:         item.UpdatedAt,
 	}
@@ -319,6 +322,20 @@ func (r *CosmosDBRepository) UpdateKeySettings(ctx context.Context, keyHash stri
 	if input.AllowSelfRotate != nil {
 		patch.AppendSet("/allow_self_rotate", *input.AllowSelfRotate)
 	}
+	if input.ExpiresAt != nil {
+		if *input.ExpiresAt > 0 {
+			patch.AppendSet("/expires_at", *input.ExpiresAt)
+		} else {
+			patch.AppendSet("/expires_at", nil)
+		}
+	}
+	if input.TTLSeconds != nil {
+		ttl := *input.TTLSeconds
+		if ttl < 0 {
+			ttl = 0
+		}
+		patch.AppendSet("/ttl_seconds", ttl)
+	}
 
 	resp, err := r.container.PatchItem(ctx, pk, pkVal, patch, nil)
 	if err != nil {
@@ -364,6 +381,10 @@ func (r *CosmosDBRepository) RotateKey(ctx context.Context, params entity.Rotate
 	newKey.IsActive = true
 	newKey.Rotation = nil
 	newKey.UpdatedAt = nowStr
+	if params.UpdateExpires {
+		newKey.ExpiresAt = params.NewExpiresAt
+		newKey.TTLSeconds = params.NewTTLSeconds
+	}
 
 	if err := r.PutKey(ctx, &newKey); err != nil {
 		return nil, fmt.Errorf("cosmosdb RotateKey put new key: %w", err)

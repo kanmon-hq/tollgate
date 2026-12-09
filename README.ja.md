@@ -239,10 +239,10 @@ tollgate/
 | `POST` | `/v1/admin/keys` | 新規 API キー発行（平文キーは本レスポンスのみ開示） |
 | `GET` | `/v1/admin/keys` | 指定テナントの API キー一覧取得 (`?tenant_id=...`) |
 | `GET` | `/v1/admin/keys/{key_id}` | API キー詳細メタデータ取得 |
-| `PATCH` | `/v1/admin/keys/{key_id}` | API キー設定変更（名称、スコープ、レート上限、`allow_self_rotate` 等） |
+| `PATCH` | `/v1/admin/keys/{key_id}` | API キー設定変更（名称、スコープ、レート上限、`allow_self_rotate`、`expires_in` / `expires_at` 等） |
 | `POST` | `/v1/admin/keys/{key_id}/suspend` | API キーの一時停止（即座にリクエスト拒絶） |
 | `POST` | `/v1/admin/keys/{key_id}/resume` | 一時停止中 API キーの再開 |
-| `POST` | `/v1/admin/keys/{key_id}/rotate` | ゼロダウンタイム・キーローテーション（新キー発行 & 猶予期間設定） |
+| `POST` | `/v1/admin/keys/{key_id}/rotate` | ゼロダウンタイム・キーローテーション（新キー発行・猶予期間設定・TTL 自動リフレッシュまたは `expires_in` 指定） |
 | `DELETE` | `/v1/admin/keys/{key_id}` | API キーの物理削除・即時失効 |
 
 ### 2. セルフサービス API (`/v1/keys/self`)  
@@ -252,7 +252,7 @@ tollgate/
 | メソッド | パス | 説明 |
 | :--- | :--- | :--- |
 | `GET` | `/v1/keys/self` | 自身の API キー情報（`status`、`expires_at`、`scopes`、利用量等）を取得 |
-| `POST` | `/v1/keys/self/rotate` | 自身の `active` キーをローテーションし新キーを発行（`allow_self_rotate: true` が必須、猶予期間 1〜168 時間、デフォルト 24 時間） |
+| `POST` | `/v1/keys/self/rotate` | 自身の `active` キーをローテーションし新キーを発行（`allow_self_rotate: true` が必須、猶予期間 1〜168 時間、デフォルト 24 時間、TTL 自動リフレッシュ） |
 | `POST` | `/v1/keys/self/revoke` | ローテーション移行中の旧キー（`rotating`）を猶予期間満了前に即時失効 |
 
 ### 3. キー検証 API (`/v1/admin/verify`)  

@@ -87,10 +87,10 @@ Requires master administrative secret in `Authorization: Bearer <ADMIN_API_KEY>`
 | `POST` | `/v1/admin/keys` | Create a new API key (returns plain-text key once) |
 | `GET` | `/v1/admin/keys` | List API keys (supports `tenant_id` and `service_id` filters) |
 | `GET` | `/v1/admin/keys/{key_id}` | Retrieve key metadata |
-| `PATCH` | `/v1/admin/keys/{key_id}` | Update key properties (`name`, `scopes`, `rate_limit_rpm`, `monthly_quota`, `allow_self_rotate`) |
+| `PATCH` | `/v1/admin/keys/{key_id}` | Update key properties (`name`, `scopes`, `rate_limit_rpm`, `monthly_quota`, `allow_self_rotate`, `expires_in`, `expires_at`) |
 | `POST` | `/v1/admin/keys/{key_id}/suspend` | Suspend API key (temporary deactivation) |
 | `POST` | `/v1/admin/keys/{key_id}/resume` | Resume suspended API key |
-| `POST` | `/v1/admin/keys/{key_id}/rotate` | Zero-downtime key rotation (issues new key with grace period) |
+| `POST` | `/v1/admin/keys/{key_id}/rotate` | Zero-downtime key rotation (refreshes TTL by default, or set `expires_in`) |
 | `DELETE` | `/v1/admin/keys/{key_id}` | Permanently delete and invalidate key |
 | `POST` | `/v1/admin/tenants/{tenant_id}/revoke` | Bulk revoke all keys for a tenant (idempotent offboarding) |
 
@@ -101,7 +101,7 @@ Allows a calling service to inspect, rotate, or revoke its own API key (`Authori
 | Method | Endpoint | Description |
 | :--- | :--- | :--- |
 | `GET` | `/v1/keys/self` | Inspect metadata (`status`, `expires_at`, `scopes`, usage) for the authenticated API key |
-| `POST` | `/v1/keys/self/rotate` | Issue a new key for the active key and mark the old key as `rotating` (`allow_self_rotate: true` required; grace period 1–168h, default 24h) |
+| `POST` | `/v1/keys/self/rotate` | Issue a new key for the active key and mark the old key as `rotating` (`allow_self_rotate: true` required; grace period 1–168h, default 24h; refreshes TTL automatically) |
 | `POST` | `/v1/keys/self/revoke` | Immediately revoke an old `rotating` key before grace period expiration |
 
 ### 3. Key Verification API (`/v1/admin/verify`)  

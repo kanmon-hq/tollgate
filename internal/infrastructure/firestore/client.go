@@ -34,6 +34,7 @@ type firestoreKeyDoc struct {
 	LastUsedAt        *time.Time           `firestore:"last_used_at,omitempty"`
 	Rotation          *entity.RotationMeta `firestore:"rotation_meta,omitempty"`
 	ExpiresAt         *int64               `firestore:"expires_at,omitempty"`
+	TTLSeconds        int64                `firestore:"ttl_seconds,omitempty"`
 	CreatedAt         string               `firestore:"created_at"`
 	UpdatedAt         string               `firestore:"updated_at"`
 }
@@ -61,6 +62,7 @@ func toDoc(k *entity.APIKey) *firestoreKeyDoc {
 		LastUsedAt:        k.LastUsedAt,
 		Rotation:          k.Rotation,
 		ExpiresAt:         k.ExpiresAt,
+		TTLSeconds:        k.TTLSeconds,
 		CreatedAt:         k.CreatedAt,
 		UpdatedAt:         k.UpdatedAt,
 	}
@@ -89,6 +91,7 @@ func fromDoc(doc *firestoreKeyDoc) *entity.APIKey {
 		LastUsedAt:        doc.LastUsedAt,
 		Rotation:          doc.Rotation,
 		ExpiresAt:         doc.ExpiresAt,
+		TTLSeconds:        doc.TTLSeconds,
 		CreatedAt:         doc.CreatedAt,
 		UpdatedAt:         doc.UpdatedAt,
 	}
@@ -276,6 +279,20 @@ func (r *FirestoreRepository) UpdateKeySettings(ctx context.Context, keyHash str
 	if input.AllowSelfRotate != nil {
 		updates = append(updates, firestore.Update{Path: "allow_self_rotate", Value: *input.AllowSelfRotate})
 	}
+	if input.ExpiresAt != nil {
+		if *input.ExpiresAt > 0 {
+			updates = append(updates, firestore.Update{Path: "expires_at", Value: *input.ExpiresAt})
+		} else {
+			updates = append(updates, firestore.Update{Path: "expires_at", Value: firestore.Delete})
+		}
+	}
+	if input.TTLSeconds != nil {
+		ttl := *input.TTLSeconds
+		if ttl < 0 {
+			ttl = 0
+		}
+		updates = append(updates, firestore.Update{Path: "ttl_seconds", Value: ttl})
+	}
 
 	_, err := r.client.Collection(r.collection).Doc(keyHash).Update(ctx, updates)
 	if err != nil {
@@ -327,6 +344,10 @@ func (r *FirestoreRepository) RotateKey(ctx context.Context, params entity.Rotat
 		newKey.IsActive = true
 		newKey.Rotation = nil
 		newKey.UpdatedAt = nowStr
+		if params.UpdateExpires {
+			newKey.ExpiresAt = params.NewExpiresAt
+			newKey.TTLSeconds = params.NewTTLSeconds
+		}
 
 		newDocRef := r.client.Collection(r.collection).Doc(params.NewKeyHash)
 		if err := tx.Set(newDocRef, toDoc(&newKey)); err != nil {

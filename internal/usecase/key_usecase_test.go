@@ -660,3 +660,155 @@ func TestKeyUsecase_SelfRevokeKey(t *testing.T) {
 		t.Errorf("expected GetSelfKey to fail after self-revoke, got %v", err)
 	}
 }
+
+func TestKeyUsecase_ExpirationRefreshAndUpdate(t *testing.T) {
+	ctx := context.Background()
+	keysByHash := make(map[string]*entity.APIKey)
+	keysByID := make(map[string]*entity.APIKey)
+
+	repo := &MockKeyRepository{
+		PutKeyFunc: func(ctx context.Context, key *entity.APIKey) error {
+			keysByHash[key.GetHash()] = key
+			keysByID[key.KeyID] = key
+			return nil
+		},
+		GetKeyByHashFunc: func(ctx context.Context, keyHash string) (*entity.APIKey, error) {
+			return keysByHash[keyHash], nil
+		},
+		GetKeyByIDFunc: func(ctx context.Context, keyID string) (*entity.APIKey, error) {
+			return keysByID[keyID], nil
+		},
+		UpdateKeySettingsFunc: func(ctx context.Context, keyHash string, input entity.UpdateKeyInput) (*entity.APIKey, error) {
+			k := keysByHash[keyHash]
+			if k == nil {
+				return nil, nil
+			}
+			if input.ExpiresAt != nil {
+				if *input.ExpiresAt > 0 {
+					exp := *input.ExpiresAt
+					k.ExpiresAt = &exp
+				} else {
+					k.ExpiresAt = nil
+				}
+			}
+			if input.TTLSeconds != nil {
+				k.TTLSeconds = max(int64(0), *input.TTLSeconds)
+			}
+			return k, nil
+		},
+		RotateKeyFunc: func(ctx context.Context, params entity.RotateKeyParams) (*entity.APIKey, error) {
+			oldK := keysByHash[params.OldKeyHash]
+			if oldK == nil {
+				return nil, errors.New("old key not found")
+			}
+			oldK.Status = entity.StatusRotating
+			oldK.Rotation = &entity.RotationMeta{
+				OldKeyHash:           params.OldKeyHash,
+				GracePeriodExpiresAt: params.GracePeriodExpiresAt,
+			}
+			newK := *oldK
+			newK.PK = "KEY#" + params.NewKeyHash
+			newK.KeyPrefix = params.NewKeyPrefix
+			newK.Status = entity.StatusActive
+			newK.IsActive = true
+			newK.Rotation = nil
+			if params.UpdateExpires {
+				newK.ExpiresAt = params.NewExpiresAt
+				newK.TTLSeconds = params.NewTTLSeconds
+			}
+			keysByHash[params.NewKeyHash] = &newK
+			keysByID[newK.KeyID] = &newK
+			return &newK, nil
+		},
+	}
+	uc := NewKeyUsecase(repo, testHashSecret)
+
+	// 1. 30日 TTL キーを作成し、残5日状態をシミュレート
+	ttl30d := int64(30 * 24 * 3600)
+	created, err := uc.CreateKey(ctx, entity.CreateKeyInput{
+		Name:            "TTL Key",
+		ServiceID:       "svc-ttl",
+		Scopes:          []string{"llm:*"},
+		ExpiresIn:       ttl30d,
+		AllowSelfRotate: true,
+	})
+	if err != nil {
+		t.Fatalf("CreateKey failed: %v", err)
+	}
+	almostExpired := time.Now().UTC().Add(5 * 24 * time.Hour).Unix()
+	stored := keysByID[created.KeyID]
+	stored.ExpiresAt = &almostExpired
+
+	// 2. SelfRotateKey (expires_in 未指定) -> 現在時刻 + 30日へ自動リフレッシュ
+	rot1, err := uc.SelfRotateKey(ctx, created.RawKey, entity.SelfRotateKeyInput{})
+	if err != nil {
+		t.Fatalf("SelfRotateKey refresh failed: %v", err)
+	}
+	if rot1.ExpiresAt == nil || *rot1.ExpiresAt < time.Now().UTC().Add(29*24*time.Hour).Unix() {
+		t.Fatalf("expected refreshed ExpiresAt ~30d from now, got %v", rot1.ExpiresAt)
+	}
+
+	// 3. SelfRotateKey で元の TTL を超える延長や 0 (無期限化) は拒否
+	tooLong := ttl30d + 3600
+	if _, err := uc.SelfRotateKey(ctx, rot1.NewRawKey, entity.SelfRotateKeyInput{ExpiresIn: &tooLong}); !errors.Is(err, entity.ErrInvalidExpiresIn) {
+		t.Errorf("expected ErrInvalidExpiresIn when extending TTL via self-rotate, got %v", err)
+	}
+	zero := int64(0)
+	if _, err := uc.SelfRotateKey(ctx, rot1.NewRawKey, entity.SelfRotateKeyInput{ExpiresIn: &zero}); !errors.Is(err, entity.ErrInvalidExpiresIn) {
+		t.Errorf("expected ErrInvalidExpiresIn when clearing expiry via self-rotate, got %v", err)
+	}
+
+	// 4. SelfRotateKey で短縮 (7日) は成功し、さらに次のローテーションでは短縮後の TTL 7日を引き継ぐ
+	ttl7d := int64(7 * 24 * 3600)
+	rot2, err := uc.SelfRotateKey(ctx, rot1.NewRawKey, entity.SelfRotateKeyInput{ExpiresIn: &ttl7d})
+	if err != nil {
+		t.Fatalf("SelfRotateKey shorten failed: %v", err)
+	}
+	if rot2.ExpiresAt == nil || *rot2.ExpiresAt > time.Now().UTC().Add(8*24*time.Hour).Unix() {
+		t.Fatalf("expected ~7d ExpiresAt, got %v", rot2.ExpiresAt)
+	}
+	ttl14d := int64(14 * 24 * 3600)
+	if _, err := uc.SelfRotateKey(ctx, rot2.NewRawKey, entity.SelfRotateKeyInput{ExpiresIn: &ttl14d}); !errors.Is(err, entity.ErrInvalidExpiresIn) {
+		t.Errorf("expected ErrInvalidExpiresIn exceeding new 7d TTL, got %v", err)
+	}
+
+	// 5. 管理者 RotateKey では延長 (60日) および 0 (無期限化) が可能
+	ttl60d := int64(60 * 24 * 3600)
+	rotAdminExt, err := uc.RotateKey(ctx, created.KeyID, entity.RotateKeyInput{ExpiresIn: &ttl60d})
+	if err != nil {
+		t.Fatalf("admin RotateKey extend failed: %v", err)
+	}
+	if rotAdminExt.ExpiresAt == nil || *rotAdminExt.ExpiresAt < time.Now().UTC().Add(59*24*time.Hour).Unix() {
+		t.Errorf("expected ~60d ExpiresAt after admin rotate, got %v", rotAdminExt.ExpiresAt)
+	}
+	rotAdminNoExp, err := uc.RotateKey(ctx, created.KeyID, entity.RotateKeyInput{ExpiresIn: &zero})
+	if err != nil {
+		t.Fatalf("admin RotateKey clear expiry failed: %v", err)
+	}
+	if rotAdminNoExp.ExpiresAt != nil {
+		t.Errorf("expected nil ExpiresAt when expires_in=0, got %v", *rotAdminNoExp.ExpiresAt)
+	}
+
+	// 6. UpdateKey での期限変更・0 無期限化・負数エラー
+	ttl90d := int64(90 * 24 * 3600)
+	updated90d, err := uc.UpdateKey(ctx, created.KeyID, entity.UpdateKeyInput{ExpiresIn: &ttl90d})
+	if err != nil {
+		t.Fatalf("UpdateKey expires_in=90d failed: %v", err)
+	}
+	if updated90d.ExpiresAt == nil || updated90d.TTLSeconds != ttl90d {
+		t.Errorf("expected 90d ExpiresAt and TTLSeconds, got ExpiresAt=%v, TTLSeconds=%d", updated90d.ExpiresAt, updated90d.TTLSeconds)
+	}
+
+	updatedNoExp, err := uc.UpdateKey(ctx, created.KeyID, entity.UpdateKeyInput{ExpiresIn: &zero})
+	if err != nil {
+		t.Fatalf("UpdateKey expires_in=0 failed: %v", err)
+	}
+	if updatedNoExp.ExpiresAt != nil || updatedNoExp.TTLSeconds != 0 {
+		t.Errorf("expected cleared expiry, got ExpiresAt=%v, TTLSeconds=%d", updatedNoExp.ExpiresAt, updatedNoExp.TTLSeconds)
+	}
+
+	neg := int64(-10)
+	if _, err := uc.UpdateKey(ctx, created.KeyID, entity.UpdateKeyInput{ExpiresIn: &neg}); !errors.Is(err, entity.ErrInvalidExpiresIn) {
+		t.Errorf("expected ErrInvalidExpiresIn for negative expires_in, got %v", err)
+	}
+}

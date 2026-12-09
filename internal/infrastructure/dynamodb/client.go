@@ -252,8 +252,9 @@ func (r *DynamoDBRepository) UpdateKeySettings(ctx context.Context, keyHash stri
 	pk := "KEY#" + keyHash
 	now := time.Now().UTC().Format(time.RFC3339)
 
-	updates := make([]string, 0, 6)
+	updates := make([]string, 0, 8)
 	updates = append(updates, "updated_at = :now")
+	var removes []string
 
 	exprVals := map[string]types.AttributeValue{
 		":now": &types.AttributeValueMemberS{Value: now},
@@ -285,13 +286,34 @@ func (r *DynamoDBRepository) UpdateKeySettings(ctx context.Context, keyHash stri
 		updates = append(updates, "allow_self_rotate = :asr")
 		exprVals[":asr"] = &types.AttributeValueMemberBOOL{Value: *input.AllowSelfRotate}
 	}
+	if input.ExpiresAt != nil {
+		if *input.ExpiresAt > 0 {
+			updates = append(updates, "expires_at = :exp")
+			exprVals[":exp"] = &types.AttributeValueMemberN{Value: strconv.FormatInt(*input.ExpiresAt, 10)}
+		} else {
+			removes = append(removes, "expires_at")
+		}
+	}
+	if input.TTLSeconds != nil {
+		if *input.TTLSeconds > 0 {
+			updates = append(updates, "ttl_seconds = :ttl")
+			exprVals[":ttl"] = &types.AttributeValueMemberN{Value: strconv.FormatInt(*input.TTLSeconds, 10)}
+		} else {
+			removes = append(removes, "ttl_seconds")
+		}
+	}
+
+	updateExpr := "SET " + strings.Join(updates, ", ")
+	if len(removes) > 0 {
+		updateExpr += " REMOVE " + strings.Join(removes, ", ")
+	}
 
 	inputParam := &dynamodb.UpdateItemInput{
 		TableName: aws.String(r.tableName),
 		Key: map[string]types.AttributeValue{
 			"pk": &types.AttributeValueMemberS{Value: pk},
 		},
-		UpdateExpression:          aws.String("SET " + strings.Join(updates, ", ")),
+		UpdateExpression:          aws.String(updateExpr),
 		ExpressionAttributeValues: exprVals,
 		ReturnValues:              types.ReturnValueAllNew,
 	}
@@ -355,6 +377,10 @@ func (r *DynamoDBRepository) RotateKey(ctx context.Context, params entity.Rotate
 	newKey.IsActive = true
 	newKey.Rotation = nil
 	newKey.UpdatedAt = nowStr
+	if params.UpdateExpires {
+		newKey.ExpiresAt = params.NewExpiresAt
+		newKey.TTLSeconds = params.NewTTLSeconds
+	}
 
 	if err := r.PutKey(ctx, &newKey); err != nil {
 		return nil, fmt.Errorf("put new rotated key error: %w", err)

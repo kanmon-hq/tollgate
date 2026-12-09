@@ -260,3 +260,93 @@ func TestSelfRotateEndpoint(t *testing.T) {
 		t.Errorf("self-service key endpoints should not be forwarded to upstream proxy")
 	}
 }
+
+func TestSelfRotateEndpoint_Expiration(t *testing.T) {
+	repo := newFullMockKeyRepo()
+	keyUsecase := usecase.NewKeyUsecase(repo, testHashSecret)
+	limiter := ratelimit.NewInMemoryRateLimiter(time.Minute)
+	defer limiter.Stop()
+	verifyUsecase := usecase.NewVerifyUsecase(repo, limiter, testHashSecret)
+
+	adminKey := "test-admin-secret"
+	cfg := &config.Config{AdminAPIKey: adminKey}
+	router := NewRouter(cfg, keyUsecase, verifyUsecase, repo, nil)
+
+	// 1. 7日有効期限＋allow_self_rotate=true でキー発行
+	createBody, _ := json.Marshal(entity.CreateKeyInput{
+		Name:            "Expiring Key",
+		ServiceID:       "svc-exp",
+		Scopes:          []string{"llm:*"},
+		ExpiresIn:       7 * 24 * 3600,
+		AllowSelfRotate: true,
+	})
+	reqCreate := httptest.NewRequest(http.MethodPost, "/v1/admin/keys", bytes.NewReader(createBody))
+	reqCreate.Header.Set("Authorization", "Bearer "+adminKey)
+	reqCreate.Header.Set("Content-Type", "application/json")
+	recCreate := httptest.NewRecorder()
+	router.ServeHTTP(recCreate, reqCreate)
+	if recCreate.Code != http.StatusOK {
+		t.Fatalf("CreateKey failed: %d %s", recCreate.Code, recCreate.Body.String())
+	}
+	var created entity.CreateKeyOutput
+	_ = json.Unmarshal(recCreate.Body.Bytes(), &created)
+
+	// 2. PATCH で 30日に延長
+	ttl30d := int64(30 * 24 * 3600)
+	patchBody, _ := json.Marshal(entity.UpdateKeyInput{ExpiresIn: &ttl30d})
+	reqPatch := httptest.NewRequest(http.MethodPatch, "/v1/admin/keys/"+created.KeyID, bytes.NewReader(patchBody))
+	reqPatch.Header.Set("Authorization", "Bearer "+adminKey)
+	reqPatch.Header.Set("Content-Type", "application/json")
+	recPatch := httptest.NewRecorder()
+	router.ServeHTTP(recPatch, reqPatch)
+	if recPatch.Code != http.StatusOK {
+		t.Fatalf("PATCH expires_in failed: %d %s", recPatch.Code, recPatch.Body.String())
+	}
+	var patched entity.APIKey
+	_ = json.Unmarshal(recPatch.Body.Bytes(), &patched)
+	if patched.ExpiresAt == nil || *patched.ExpiresAt < time.Now().UTC().Add(29*24*time.Hour).Unix() {
+		t.Fatalf("expected ~30d ExpiresAt after PATCH, got %v", patched.ExpiresAt)
+	}
+
+	// 3. POST /v1/keys/self/rotate で元の TTL 超過指定 -> 400 Bad Request
+	reqExtend := httptest.NewRequest(http.MethodPost, "/v1/keys/self/rotate", bytes.NewReader([]byte(`{"expires_in":7776000}`)))
+	reqExtend.Header.Set("Authorization", "Bearer "+created.RawKey)
+	reqExtend.Header.Set("Content-Type", "application/json")
+	recExtend := httptest.NewRecorder()
+	router.ServeHTTP(recExtend, reqExtend)
+	if recExtend.Code != http.StatusBadRequest {
+		t.Errorf("expected 400 Bad Request when self-rotate exceeds TTL, got %d: %s", recExtend.Code, recExtend.Body.String())
+	}
+
+	// 4. POST /v1/keys/self/rotate (expires_in 未指定) -> 200 OK & expires_at リフレッシュ
+	reqSelfRot := httptest.NewRequest(http.MethodPost, "/v1/keys/self/rotate", bytes.NewReader([]byte(`{}`)))
+	reqSelfRot.Header.Set("Authorization", "Bearer "+created.RawKey)
+	reqSelfRot.Header.Set("Content-Type", "application/json")
+	recSelfRot := httptest.NewRecorder()
+	router.ServeHTTP(recSelfRot, reqSelfRot)
+	if recSelfRot.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK on self rotate refresh, got %d: %s", recSelfRot.Code, recSelfRot.Body.String())
+	}
+	var rotOut entity.RotateKeyOutput
+	_ = json.Unmarshal(recSelfRot.Body.Bytes(), &rotOut)
+	if rotOut.ExpiresAt == nil || *rotOut.ExpiresAt < time.Now().UTC().Add(29*24*time.Hour).Unix() {
+		t.Errorf("expected refreshed ExpiresAt ~30d in RotateKeyOutput, got %v", rotOut.ExpiresAt)
+	}
+
+	// 5. PATCH で expires_in: 0 (無期限化)
+	zero := int64(0)
+	patchClearBody, _ := json.Marshal(entity.UpdateKeyInput{ExpiresIn: &zero})
+	reqClear := httptest.NewRequest(http.MethodPatch, "/v1/admin/keys/"+created.KeyID, bytes.NewReader(patchClearBody))
+	reqClear.Header.Set("Authorization", "Bearer "+adminKey)
+	reqClear.Header.Set("Content-Type", "application/json")
+	recClear := httptest.NewRecorder()
+	router.ServeHTTP(recClear, reqClear)
+	if recClear.Code != http.StatusOK {
+		t.Fatalf("PATCH expires_in=0 failed: %d %s", recClear.Code, recClear.Body.String())
+	}
+	var cleared entity.APIKey
+	_ = json.Unmarshal(recClear.Body.Bytes(), &cleared)
+	if cleared.ExpiresAt != nil {
+		t.Errorf("expected nil ExpiresAt after clearing, got %v", *cleared.ExpiresAt)
+	}
+}

@@ -85,6 +85,10 @@ func (u *KeyUsecase) CreateKey(ctx context.Context, input entity.CreateKeyInput)
 		rpm = 600
 	}
 
+	if input.ExpiresIn < 0 {
+		return nil, entity.ErrInvalidExpiresIn
+	}
+
 	now := time.Now().UTC()
 	nowStr := now.Format(time.RFC3339)
 	monthStr := now.Format("2006-01")
@@ -111,6 +115,7 @@ func (u *KeyUsecase) CreateKey(ctx context.Context, input entity.CreateKeyInput)
 		IsActive:          true,
 		AllowSelfRotate:   input.AllowSelfRotate,
 		ExpiresAt:         expiresAt,
+		TTLSeconds:        input.ExpiresIn,
 		ItemType:          "KEY",
 		CreatedAt:         nowStr,
 		UpdatedAt:         nowStr,
@@ -153,8 +158,35 @@ func (u *KeyUsecase) GetKey(ctx context.Context, keyID string) (*entity.APIKey, 
 	return key, nil
 }
 
-// UpdateKey はキー設定値 (名前、スコープ、RPM、月間クォータ) を更新する
+// UpdateKey はキー設定値 (名前、スコープ、RPM、月間クォータ、自己ローテーション許可、有効期限) を更新する
 func (u *KeyUsecase) UpdateKey(ctx context.Context, keyID string, input entity.UpdateKeyInput) (*entity.APIKey, error) {
+	if input.ExpiresIn != nil {
+		if *input.ExpiresIn < 0 {
+			return nil, entity.ErrInvalidExpiresIn
+		}
+		if *input.ExpiresIn == 0 {
+			zero := int64(0)
+			input.ExpiresAt = &zero
+			input.TTLSeconds = &zero
+		} else {
+			ttl := *input.ExpiresIn
+			exp := time.Now().UTC().Add(time.Duration(ttl) * time.Second).Unix()
+			input.ExpiresAt = &exp
+			input.TTLSeconds = &ttl
+		}
+	} else if input.ExpiresAt != nil {
+		if *input.ExpiresAt < 0 {
+			return nil, entity.ErrInvalidExpiresIn
+		}
+		if *input.ExpiresAt == 0 {
+			zero := int64(0)
+			input.TTLSeconds = &zero
+		} else {
+			ttl := max(int64(0), *input.ExpiresAt-time.Now().UTC().Unix())
+			input.TTLSeconds = &ttl
+		}
+	}
+
 	key, err := u.GetKey(ctx, keyID)
 	if err != nil {
 		return nil, err
@@ -207,7 +239,11 @@ func (u *KeyUsecase) RotateKey(ctx context.Context, keyID string, input entity.R
 	if hours <= 0 {
 		hours = 24
 	}
-	return u.issueRotatedKey(ctx, keyID, key.GetHash(), hours)
+	updateExp, newExpiresAt, newTTL, err := resolveRotatedExpiration(key, input.ExpiresIn, false)
+	if err != nil {
+		return nil, err
+	}
+	return u.issueRotatedKey(ctx, keyID, key.GetHash(), key.ExpiresAt, hours, updateExp, newExpiresAt, newTTL)
 }
 
 // resolveValidSelfKey は平文 API キーを検証し、未失効・未期限切れのキー情報とそのハッシュを返す
@@ -284,7 +320,12 @@ func (u *KeyUsecase) SelfRotateKey(ctx context.Context, rawKey string, input ent
 		return nil, entity.ErrInvalidGracePeriod
 	}
 
-	return u.issueRotatedKey(ctx, key.KeyID, oldKeyHash, hours)
+	updateExp, newExpiresAt, newTTL, err := resolveRotatedExpiration(key, input.ExpiresIn, true)
+	if err != nil {
+		return nil, err
+	}
+
+	return u.issueRotatedKey(ctx, key.KeyID, oldKeyHash, key.ExpiresAt, hours, updateExp, newExpiresAt, newTTL)
 }
 
 // SelfRevokeKey はローテーション移行中の旧 API キー自身による即時失効を実行する (rotating 中の旧キーのみ許可)
@@ -310,7 +351,42 @@ func (u *KeyUsecase) SelfRevokeKey(ctx context.Context, rawKey string) (*entity.
 	}, nil
 }
 
-func (u *KeyUsecase) issueRotatedKey(ctx context.Context, keyID, oldKeyHash string, gracePeriodHours int) (*entity.RotateKeyOutput, error) {
+func resolveRotatedExpiration(oldKey *entity.APIKey, reqExpiresIn *int64, isSelfRotate bool) (update bool, newExpiresAt *int64, newTTL int64, err error) {
+	effectiveTTL := oldKey.TTLSeconds
+	if effectiveTTL <= 0 && oldKey.ExpiresAt != nil {
+		if createdAt, parseErr := time.Parse(time.RFC3339, oldKey.CreatedAt); parseErr == nil && *oldKey.ExpiresAt > createdAt.Unix() {
+			effectiveTTL = *oldKey.ExpiresAt - createdAt.Unix()
+		}
+	}
+
+	nowUnix := time.Now().UTC().Unix()
+	if reqExpiresIn != nil {
+		if *reqExpiresIn < 0 {
+			return false, nil, 0, entity.ErrInvalidExpiresIn
+		}
+		if isSelfRotate && oldKey.ExpiresAt != nil {
+			if *reqExpiresIn == 0 || (effectiveTTL > 0 && *reqExpiresIn > effectiveTTL) {
+				return false, nil, 0, entity.ErrInvalidExpiresIn
+			}
+		}
+		if *reqExpiresIn == 0 {
+			return true, nil, 0, nil
+		}
+		exp := nowUnix + *reqExpiresIn
+		return true, &exp, *reqExpiresIn, nil
+	}
+
+	if oldKey.ExpiresAt == nil {
+		return false, nil, 0, nil
+	}
+	if effectiveTTL > 0 {
+		exp := nowUnix + effectiveTTL
+		return true, &exp, effectiveTTL, nil
+	}
+	return false, oldKey.ExpiresAt, 0, nil
+}
+
+func (u *KeyUsecase) issueRotatedKey(ctx context.Context, keyID, oldKeyHash string, oldExpiresAt *int64, gracePeriodHours int, updateExpires bool, newExpiresAt *int64, newTTLSeconds int64) (*entity.RotateKeyOutput, error) {
 	newRawKey, err := GenerateRawKey()
 	if err != nil {
 		return nil, err
@@ -327,9 +403,17 @@ func (u *KeyUsecase) issueRotatedKey(ctx context.Context, keyID, oldKeyHash stri
 		NewKeyHash:           newKeyHash,
 		NewKeyPrefix:         newPrefix,
 		GracePeriodExpiresAt: graceExpires,
+		UpdateExpires:        updateExpires,
+		NewExpiresAt:         newExpiresAt,
+		NewTTLSeconds:        newTTLSeconds,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("failed to rotate key: %w", err)
+	}
+
+	outExpiresAt := oldExpiresAt
+	if updateExpires {
+		outExpiresAt = newExpiresAt
 	}
 
 	return &entity.RotateKeyOutput{
@@ -337,6 +421,7 @@ func (u *KeyUsecase) issueRotatedKey(ctx context.Context, keyID, oldKeyHash stri
 		KeyPrefix:            newPrefix,
 		NewRawKey:            newRawKey,
 		GracePeriodExpiresAt: graceExpires,
+		ExpiresAt:            outExpiresAt,
 	}, nil
 }
 

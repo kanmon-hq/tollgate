@@ -21,6 +21,8 @@ var (
 	ErrInvalidGracePeriod = errors.New("grace_period_hours must be between 1 and 168")
 	// ErrSelfRevokeNotAllowed は許可されていないキーに対する自己失効エラー
 	ErrSelfRevokeNotAllowed = errors.New("self-revocation is only allowed for rotating keys")
+	// ErrInvalidExpiresIn は有効期限 (expires_in / expires_at) が不正な場合のエラー
+	ErrInvalidExpiresIn = errors.New("invalid expires_in value")
 )
 
 // KeyStatus は API キーの状態を表す型
@@ -57,7 +59,8 @@ type APIKey struct {
 	AllowSelfRotate   bool          `dynamodbav:"allow_self_rotate,omitempty" json:"allow_self_rotate"`     // セルフ・ローテーション許可
 	LastUsedAt        *time.Time    `dynamodbav:"last_used_at,omitempty" json:"last_used_at,omitempty"`     // 最終利用日時
 	Rotation          *RotationMeta `dynamodbav:"rotation_meta,omitempty" json:"rotation_meta,omitempty"`
-	ExpiresAt         *int64        `dynamodbav:"expires_at,omitempty" json:"expires_at,omitempty"` // Unix 秒 (TTL)
+	ExpiresAt         *int64        `dynamodbav:"expires_at,omitempty" json:"expires_at,omitempty"`   // Unix 秒 (TTL)
+	TTLSeconds        int64         `dynamodbav:"ttl_seconds,omitempty" json:"ttl_seconds,omitempty"` // 発行/更新時の有効期間 (秒)
 	ItemType          string        `dynamodbav:"item_type,omitempty" json:"-"`                     // GSI_AllKeys Partition Key ("KEY")
 	CreatedAt         string        `dynamodbav:"created_at" json:"created_at"`                     // ISO 8601 (GSI Sort Key)
 	UpdatedAt         string        `dynamodbav:"updated_at" json:"updated_at"`                     // ISO 8601
@@ -104,16 +107,21 @@ type UpdateKeyInput struct {
 	RateLimitRPM    *int      `json:"rate_limit_rpm,omitempty" doc:"更新後の分間上限"`
 	MonthlyQuota    *int64    `json:"monthly_quota,omitempty" doc:"更新後の月間上限"`
 	AllowSelfRotate *bool     `json:"allow_self_rotate,omitempty" doc:"セルフ・ローテーション許可フラグの更新"`
+	ExpiresIn       *int64    `json:"expires_in,omitempty" doc:"現在時刻からの有効期間 (秒)。0 を指定すると無期限化"`
+	ExpiresAt       *int64    `json:"expires_at,omitempty" doc:"有効期限の Unix 秒。0 を指定すると無期限化"`
+	TTLSeconds      *int64    `json:"-"`
 }
 
 // RotateKeyInput はゼロダウンタイム・ローテーションの入力パラメータ
 type RotateKeyInput struct {
-	GracePeriodHours int `json:"grace_period_hours,omitempty" doc:"旧キーが引き続き有効となる猶予期間 (時間, デフォルト: 24)" default:"24" example:"24"`
+	GracePeriodHours int    `json:"grace_period_hours,omitempty" doc:"旧キーが引き続き有効となる猶予期間 (時間, デフォルト: 24)" default:"24" example:"24"`
+	ExpiresIn        *int64 `json:"expires_in,omitempty" doc:"新キーの有効期間 (秒)。未指定時は現行キーの有効期間 (TTL) で自動リフレッシュ。0 を指定すると無期限化"`
 }
 
 // SelfRotateKeyInput は API キー自身によるセルフ・ローテーションの入力パラメータ
 type SelfRotateKeyInput struct {
-	GracePeriodHours int `json:"grace_period_hours,omitempty" doc:"旧キーが引き続き有効となる猶予期間 (時間, デフォルト: 24, 最大: 168)" default:"24" example:"24"`
+	GracePeriodHours int    `json:"grace_period_hours,omitempty" doc:"旧キーが引き続き有効となる猶予期間 (時間, デフォルト: 24, 最大: 168)" default:"24" example:"24"`
+	ExpiresIn        *int64 `json:"expires_in,omitempty" doc:"新キーの有効期間 (秒)。未指定時は現行キーの有効期間 (TTL) で自動リフレッシュ (元の TTL 以下の短縮のみ可)"`
 }
 
 // RotateKeyParams はリポジトリ層でローテーションを実行する際のパラメータ
@@ -122,6 +130,9 @@ type RotateKeyParams struct {
 	NewKeyHash           string
 	NewKeyPrefix         string
 	GracePeriodExpiresAt time.Time
+	UpdateExpires        bool
+	NewExpiresAt         *int64
+	NewTTLSeconds        int64
 }
 
 // RotateKeyOutput はローテーション結果 (新しい平文キーを返却)
@@ -130,6 +141,7 @@ type RotateKeyOutput struct {
 	KeyPrefix            string    `json:"key_prefix"`
 	NewRawKey            string    `json:"new_raw_key" doc:"新しく生成された平文 API キー"`
 	GracePeriodExpiresAt time.Time `json:"grace_period_expires_at" doc:"旧キーが自動失効する日時"`
+	ExpiresAt            *int64    `json:"expires_at,omitempty" doc:"新キーの有効期限 (Unix 秒, 無期限時は省略)"`
 }
 
 // SelfRevokeKeyOutput は API キー自身による自己失効の結果
