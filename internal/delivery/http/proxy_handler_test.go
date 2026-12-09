@@ -59,7 +59,7 @@ func (m *mockKeyRepo) RevokeKeysByTenantID(ctx context.Context, tenantID string)
 func setupTestMultiProxy(t *testing.T, routes []*RouteConfig, defaultBackend http.HandlerFunc) (*MultiTargetProxy, *mockKeyRepo) {
 	repo := &mockKeyRepo{keys: make(map[string]*entity.APIKey)}
 	limiter := ratelimit.NewInMemoryRateLimiter(time.Minute)
-	vUsecase := usecase.NewVerifyUsecase(repo, limiter)
+	vUsecase := usecase.NewVerifyUsecase(repo, limiter, testHashSecret)
 
 	var defURL string
 	if defaultBackend != nil {
@@ -107,7 +107,7 @@ func TestMultiTargetProxy_RoutingAndStripPrefix(t *testing.T) {
 
 	// 万能キー (全スコープ許可)
 	rawKey := "tlge-live-allpowerfull1234567890"
-	repo.keys[usecase.HashKey(rawKey)] = &entity.APIKey{
+	repo.keys[mustHashKey(t, rawKey)] = &entity.APIKey{
 		KeyID:        "key-admin",
 		TenantID:     "tenant-all",
 		IsActive:     true,
@@ -167,7 +167,7 @@ func TestMultiTargetProxy_ScopeEnforcement(t *testing.T) {
 
 	// llm:* のみを持つキー (mcp:* を持たない)
 	llmOnlyKey := "tlge-live-llmonly1234567890abcdef"
-	repo.keys[usecase.HashKey(llmOnlyKey)] = &entity.APIKey{
+	repo.keys[mustHashKey(t, llmOnlyKey)] = &entity.APIKey{
 		KeyID:        "key-llm",
 		TenantID:     "tenant-llm",
 		IsActive:     true,
@@ -283,7 +283,7 @@ func TestMultiTargetProxy_TenantResolutionAndConflictValidation(t *testing.T) {
 
 	// テナント固定キー
 	tenantKey := "tlge-live-tenantkey1234567890abcdef"
-	repo.keys[usecase.HashKey(tenantKey)] = &entity.APIKey{
+	repo.keys[mustHashKey(t, tenantKey)] = &entity.APIKey{
 		KeyID:        "key-tenant-1",
 		KeyPrefix:    "tlge-live-tena",
 		TenantID:     "tenant-corp-a",
@@ -296,7 +296,7 @@ func TestMultiTargetProxy_TenantResolutionAndConflictValidation(t *testing.T) {
 
 	// サービスキー (TenantID なし)
 	serviceKey := "tlge-live-servicekey1234567890abcdef"
-	repo.keys[usecase.HashKey(serviceKey)] = &entity.APIKey{
+	repo.keys[mustHashKey(t, serviceKey)] = &entity.APIKey{
 		KeyID:        "key-service-1",
 		KeyPrefix:    "tlge-live-serv",
 		TenantID:     "",
@@ -418,7 +418,7 @@ func TestMultiTargetProxy_UserContextHeadersAndRequestID(t *testing.T) {
 	proxy, repo := setupTestMultiProxy(t, routes, nil)
 
 	tenantKey := "tlge-live-tenant11111111111111111"
-	tenantHash := usecase.HashKey(tenantKey)
+	tenantHash := mustHashKey(t, tenantKey)
 	repo.keys[tenantHash] = &entity.APIKey{
 		KeyID:        "key-tenant-1",
 		KeyPrefix:    "tlge-live-ten1",
@@ -431,7 +431,7 @@ func TestMultiTargetProxy_UserContextHeadersAndRequestID(t *testing.T) {
 	}
 
 	serviceKey := "tlge-live-service2222222222222222"
-	serviceHash := usecase.HashKey(serviceKey)
+	serviceHash := mustHashKey(t, serviceKey)
 	repo.keys[serviceHash] = &entity.APIKey{
 		KeyID:        "key-service-1",
 		KeyPrefix:    "tlge-live-svc1",
@@ -527,7 +527,7 @@ func TestMultiTargetProxy_UserContextHeadersAndRequestID(t *testing.T) {
 
 		// 1. read-only key
 		readKey := "tlge-live-readonly1234567890123"
-		repo.keys[usecase.HashKey(readKey)] = &entity.APIKey{
+		repo.keys[mustHashKey(t, readKey)] = &entity.APIKey{
 			KeyID:        "key-read",
 			ServiceID:    "billing",
 			TenantID:     "t-1",
@@ -539,7 +539,7 @@ func TestMultiTargetProxy_UserContextHeadersAndRequestID(t *testing.T) {
 
 		// 2. admin key
 		adminKey := "tlge-live-admin1234567890123456"
-		repo.keys[usecase.HashKey(adminKey)] = &entity.APIKey{
+		repo.keys[mustHashKey(t, adminKey)] = &entity.APIKey{
 			KeyID:        "key-admin",
 			ServiceID:    "billing",
 			TenantID:     "t-1",
@@ -583,6 +583,157 @@ func TestMultiTargetProxy_UserContextHeadersAndRequestID(t *testing.T) {
 		proxy.ServeHTTP(rec4, req4)
 		if rec4.Code != http.StatusForbidden {
 			t.Errorf("expected 403 for adminKey on GET /billing/invoices/100, got %d", rec4.Code)
+		}
+	})
+}
+
+func TestMultiTargetProxy_RequireTenantIDOption(t *testing.T) {
+	var receivedHeaders http.Header
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		receivedHeaders = r.Header.Clone()
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(backend.Close)
+
+	boolPtr := func(b bool) *bool { return &b }
+
+	t.Run("per-route require_tenant_id=false allows service key without X-Tenant-ID", func(t *testing.T) {
+		routes := []*RouteConfig{
+			{Prefix: "/master", Target: backend.URL, Scope: "master:*", RequireTenantID: boolPtr(false)},
+			{Prefix: "/strict", Target: backend.URL, Scope: "strict:*"},
+		}
+		proxy, repo := setupTestMultiProxy(t, routes, nil)
+
+		svcKey := "tlge-live-svcnontenant1234567890"
+		repo.keys[mustHashKey(t, svcKey)] = &entity.APIKey{
+			KeyID:        "key-svc-optional",
+			KeyPrefix:    "tlge-live-svcn",
+			ServiceID:    "batch-svc",
+			TenantID:     "",
+			IsActive:     true,
+			Status:       entity.StatusActive,
+			Scopes:       []string{"*"},
+			RateLimitRPM: 1000,
+		}
+
+		tenantKey := "tlge-live-tenantfixed1234567890"
+		repo.keys[mustHashKey(t, tenantKey)] = &entity.APIKey{
+			KeyID:        "key-tenant-fixed",
+			KeyPrefix:    "tlge-live-tenf",
+			ServiceID:    "ext-svc",
+			TenantID:     "tenant-fixed-01",
+			IsActive:     true,
+			Status:       entity.StatusActive,
+			Scopes:       []string{"*"},
+			RateLimitRPM: 1000,
+		}
+
+		// 1. /master で X-Tenant-ID 未指定 -> 200 OK、X-Tenant-ID ヘッダーは送られず X-Service-ID / X-User-Id は転送
+		receivedHeaders = nil
+		req := httptest.NewRequest(http.MethodGet, "/master/items", nil)
+		req.Header.Set("Authorization", "Bearer "+svcKey)
+		req.Header.Set("X-User-Id", "internal-user-1")
+		rec := httptest.NewRecorder()
+		proxy.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected 200 OK, got %d (%s)", rec.Code, rec.Body.String())
+		}
+		if got := receivedHeaders.Values("X-Tenant-ID"); len(got) != 0 {
+			t.Errorf("expected no X-Tenant-ID header when omitted, got %v", got)
+		}
+		if got := receivedHeaders.Get("X-Service-Id"); got != "batch-svc" {
+			t.Errorf("expected X-Service-Id batch-svc, got %q", got)
+		}
+		if got := receivedHeaders.Get("X-User-Id"); got != "internal-user-1" {
+			t.Errorf("expected X-User-Id forwarded, got %q", got)
+		}
+
+		// 2. /master で X-Tenant-ID を明示指定した場合は透過転送
+		receivedHeaders = nil
+		reqWithTenant := httptest.NewRequest(http.MethodGet, "/master/items", nil)
+		reqWithTenant.Header.Set("Authorization", "Bearer "+svcKey)
+		reqWithTenant.Header.Set("X-Tenant-ID", "tenant-optional-99")
+		recWithTenant := httptest.NewRecorder()
+		proxy.ServeHTTP(recWithTenant, reqWithTenant)
+		if recWithTenant.Code != http.StatusOK {
+			t.Fatalf("expected 200 OK, got %d", recWithTenant.Code)
+		}
+		if got := receivedHeaders.Get("X-Tenant-Id"); got != "tenant-optional-99" {
+			t.Errorf("expected X-Tenant-Id tenant-optional-99, got %q", got)
+		}
+
+		// 3. /strict（未指定=グローバル true）は X-Tenant-ID 未指定だと 400 Bad Request
+		reqStrict := httptest.NewRequest(http.MethodGet, "/strict/items", nil)
+		reqStrict.Header.Set("Authorization", "Bearer "+svcKey)
+		recStrict := httptest.NewRecorder()
+		proxy.ServeHTTP(recStrict, reqStrict)
+		if recStrict.Code != http.StatusBadRequest {
+			t.Errorf("expected 400 Bad Request on strict route, got %d", recStrict.Code)
+		}
+
+		// 4. テナントキーは require_tenant_id=false ルートでも厳格境界を維持 (不一致 403 / 未指定はキー固定値注入)
+		reqTenantConflict := httptest.NewRequest(http.MethodGet, "/master/items", nil)
+		reqTenantConflict.Header.Set("Authorization", "Bearer "+tenantKey)
+		reqTenantConflict.Header.Set("X-Tenant-ID", "forged-tenant")
+		recTenantConflict := httptest.NewRecorder()
+		proxy.ServeHTTP(recTenantConflict, reqTenantConflict)
+		if recTenantConflict.Code != http.StatusForbidden {
+			t.Errorf("expected 403 Forbidden on tenant key conflict even on require_tenant_id=false route, got %d", recTenantConflict.Code)
+		}
+
+		receivedHeaders = nil
+		reqTenantValid := httptest.NewRequest(http.MethodGet, "/master/items", nil)
+		reqTenantValid.Header.Set("Authorization", "Bearer "+tenantKey)
+		recTenantValid := httptest.NewRecorder()
+		proxy.ServeHTTP(recTenantValid, reqTenantValid)
+		if recTenantValid.Code != http.StatusOK {
+			t.Fatalf("expected 200 OK for tenant key, got %d", recTenantValid.Code)
+		}
+		if got := receivedHeaders.Get("X-Tenant-Id"); got != "tenant-fixed-01" {
+			t.Errorf("expected X-Tenant-Id tenant-fixed-01, got %q", got)
+		}
+	})
+
+	t.Run("global WithDefaultRequireTenantID(false) with per-route true override", func(t *testing.T) {
+		repo := &mockKeyRepo{keys: make(map[string]*entity.APIKey)}
+		limiter := ratelimit.NewInMemoryRateLimiter(time.Minute)
+		t.Cleanup(limiter.Stop)
+		vUsecase := usecase.NewVerifyUsecase(repo, limiter, testHashSecret)
+
+		svcKey := "tlge-live-svcglobalopt123456789"
+		repo.keys[mustHashKey(t, svcKey)] = &entity.APIKey{
+			KeyID:        "key-svc-global-opt",
+			KeyPrefix:    "tlge-live-svcg",
+			ServiceID:    "common-svc",
+			IsActive:     true,
+			Status:       entity.StatusActive,
+			Scopes:       []string{"*"},
+			RateLimitRPM: 1000,
+		}
+
+		routes := []*RouteConfig{
+			{Prefix: "/common", Target: backend.URL, Scope: "*"},
+			{Prefix: "/tenant-only", Target: backend.URL, Scope: "*", RequireTenantID: boolPtr(true)},
+		}
+		proxy, err := NewMultiTargetProxy(routes, "", vUsecase, WithDefaultRequireTenantID(false))
+		if err != nil {
+			t.Fatalf("NewMultiTargetProxy failed: %v", err)
+		}
+
+		reqCommon := httptest.NewRequest(http.MethodGet, "/common/ping", nil)
+		reqCommon.Header.Set("Authorization", "Bearer "+svcKey)
+		recCommon := httptest.NewRecorder()
+		proxy.ServeHTTP(recCommon, reqCommon)
+		if recCommon.Code != http.StatusOK {
+			t.Errorf("expected 200 OK for /common with global false, got %d", recCommon.Code)
+		}
+
+		reqTenantOnly := httptest.NewRequest(http.MethodGet, "/tenant-only/data", nil)
+		reqTenantOnly.Header.Set("Authorization", "Bearer "+svcKey)
+		recTenantOnly := httptest.NewRecorder()
+		proxy.ServeHTTP(recTenantOnly, reqTenantOnly)
+		if recTenantOnly.Code != http.StatusBadRequest {
+			t.Errorf("expected 400 Bad Request for /tenant-only override, got %d", recTenantOnly.Code)
 		}
 	})
 }

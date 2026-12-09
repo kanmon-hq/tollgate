@@ -4,9 +4,21 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/kanmon-hq/tollgate/internal/domain/entity"
 )
+
+const testHashSecret = "test-api-key-hash-secret"
+
+func mustHashKey(t *testing.T, rawKey string) string {
+	t.Helper()
+	hash, err := HashKey(rawKey, testHashSecret)
+	if err != nil {
+		t.Fatalf("HashKey failed: %v", err)
+	}
+	return hash
+}
 
 func TestKeyUsecase_CRUD_and_Lifecycle(t *testing.T) {
 	ctx := context.Background()
@@ -69,7 +81,7 @@ func TestKeyUsecase_CRUD_and_Lifecycle(t *testing.T) {
 			return nil
 		},
 	}
-	usecase := NewKeyUsecase(mockRepo)
+	usecase := NewKeyUsecase(mockRepo, testHashSecret)
 
 	// 1. CreateKey (Success)
 	createOut, err := usecase.CreateKey(ctx, entity.CreateKeyInput{
@@ -173,7 +185,7 @@ func TestKeyUsecase_CRUD_and_Lifecycle(t *testing.T) {
 func TestKeyUsecase_ValidationAndErrors(t *testing.T) {
 	ctx := context.Background()
 	mockRepo := &MockKeyRepository{}
-	usecase := NewKeyUsecase(mockRepo)
+	usecase := NewKeyUsecase(mockRepo, testHashSecret)
 
 	t.Run("CreateKey missing service_id", func(t *testing.T) {
 		_, err := usecase.CreateKey(ctx, entity.CreateKeyInput{
@@ -191,7 +203,7 @@ func TestKeyUsecase_ValidationAndErrors(t *testing.T) {
 				return errors.New("db error")
 			},
 		}
-		errUsecase := NewKeyUsecase(errRepo)
+		errUsecase := NewKeyUsecase(errRepo, testHashSecret)
 		_, err := errUsecase.CreateKey(ctx, entity.CreateKeyInput{
 			Name:      "Test",
 			ServiceID: "svc",
@@ -207,7 +219,7 @@ func TestKeyUsecase_ValidationAndErrors(t *testing.T) {
 				return nil, errors.New("db find error")
 			},
 		}
-		errUsecase := NewKeyUsecase(errRepo)
+		errUsecase := NewKeyUsecase(errRepo, testHashSecret)
 		_, err := errUsecase.GetKey(ctx, "nonexistent")
 		if err == nil {
 			t.Fatalf("expected db error")
@@ -247,7 +259,7 @@ func TestKeyUsecase_RevokeTenantKeys(t *testing.T) {
 	ctx := context.Background()
 
 	t.Run("Empty tenantID validation error", func(t *testing.T) {
-		u := NewKeyUsecase(&MockKeyRepository{})
+		u := NewKeyUsecase(&MockKeyRepository{}, testHashSecret)
 		_, err := u.RevokeTenantKeys(ctx, "")
 		if err == nil {
 			t.Fatalf("expected validation error for empty tenant_id")
@@ -271,7 +283,7 @@ func TestKeyUsecase_RevokeTenantKeys(t *testing.T) {
 			},
 		}
 
-		u := NewKeyUsecase(mockRepo)
+		u := NewKeyUsecase(mockRepo, testHashSecret)
 
 		// 1回目実行
 		out1, err := u.RevokeTenantKeys(ctx, "tenant-target")
@@ -299,10 +311,352 @@ func TestKeyUsecase_RevokeTenantKeys(t *testing.T) {
 			},
 		}
 
-		u := NewKeyUsecase(mockRepo)
+		u := NewKeyUsecase(mockRepo, testHashSecret)
 		_, err := u.RevokeTenantKeys(ctx, "tenant-error")
 		if err == nil {
 			t.Fatalf("expected error from repository")
 		}
 	})
+}
+
+func TestHashKey_RequiresSecret(t *testing.T) {
+	if _, err := HashKey("tlge-live-sample", ""); err == nil {
+		t.Fatalf("expected error when secret is empty")
+	}
+	if _, err := HashKey("tlge-live-sample", "   "); err == nil {
+		t.Fatalf("expected error when secret is whitespace")
+	}
+
+	hash, err := HashKey("tlge-live-sample", testHashSecret)
+	if err != nil {
+		t.Fatalf("unexpected error with valid secret: %v", err)
+	}
+	if hash == "" {
+		t.Fatalf("expected non-empty hash")
+	}
+}
+
+func TestKeyUsecase_EmptyHashSecretErrors(t *testing.T) {
+	ctx := context.Background()
+	repo := &MockKeyRepository{
+		GetKeyByIDFunc: func(ctx context.Context, keyID string) (*entity.APIKey, error) {
+			return &entity.APIKey{
+				PK:        "KEY#old",
+				KeyID:     keyID,
+				ServiceID: "svc",
+			}, nil
+		},
+	}
+	uc := NewKeyUsecase(repo, "")
+
+	t.Run("CreateKey fails without hash secret", func(t *testing.T) {
+		_, err := uc.CreateKey(ctx, entity.CreateKeyInput{
+			Name:      "No Secret",
+			ServiceID: "svc",
+		})
+		if err == nil {
+			t.Fatalf("expected error when hashSecret is empty")
+		}
+	})
+
+	t.Run("RotateKey fails without hash secret", func(t *testing.T) {
+		_, err := uc.RotateKey(ctx, "kid-1", entity.RotateKeyInput{GracePeriodHours: 1})
+		if err == nil {
+			t.Fatalf("expected error when hashSecret is empty")
+		}
+	})
+}
+
+func TestKeyUsecase_SelfRotateKey(t *testing.T) {
+	ctx := context.Background()
+
+	keysByHash := make(map[string]*entity.APIKey)
+	repo := &MockKeyRepository{
+		PutKeyFunc: func(ctx context.Context, key *entity.APIKey) error {
+			keysByHash[key.GetHash()] = key
+			return nil
+		},
+		GetKeyByHashFunc: func(ctx context.Context, keyHash string) (*entity.APIKey, error) {
+			return keysByHash[keyHash], nil
+		},
+		RotateKeyFunc: func(ctx context.Context, params entity.RotateKeyParams) (*entity.APIKey, error) {
+			oldK := keysByHash[params.OldKeyHash]
+			if oldK == nil {
+				return nil, errors.New("old key not found")
+			}
+			oldK.Status = entity.StatusRotating
+			newK := *oldK
+			newK.PK = "KEY#" + params.NewKeyHash
+			newK.KeyPrefix = params.NewKeyPrefix
+			newK.Status = entity.StatusActive
+			newK.IsActive = true
+			keysByHash[params.NewKeyHash] = &newK
+			return &newK, nil
+		},
+	}
+	uc := NewKeyUsecase(repo, testHashSecret)
+
+	// 1. allow_self_rotate: true で作成 -> デフォルト 24h & カスタム猶予期間成功
+	createdAllowed, err := uc.CreateKey(ctx, entity.CreateKeyInput{
+		Name:            "Self Rotate Enabled",
+		ServiceID:       "svc-self",
+		Scopes:          []string{"llm:*"},
+		AllowSelfRotate: true,
+	})
+	if err != nil {
+		t.Fatalf("CreateKey failed: %v", err)
+	}
+
+	rotOut, err := uc.SelfRotateKey(ctx, createdAllowed.RawKey, entity.SelfRotateKeyInput{})
+	if err != nil {
+		t.Fatalf("SelfRotateKey default grace failed: %v", err)
+	}
+	if rotOut.NewRawKey == "" || rotOut.NewRawKey == createdAllowed.RawKey {
+		t.Fatalf("expected distinct new raw key, got %q", rotOut.NewRawKey)
+	}
+	if time.Until(rotOut.GracePeriodExpiresAt) < 23*time.Hour {
+		t.Errorf("expected ~24h default grace period, got %v", rotOut.GracePeriodExpiresAt)
+	}
+
+	// 旧キー (rotating) での連鎖ローテーションは ErrKeyNotActiveForRotation
+	if _, err := uc.SelfRotateKey(ctx, createdAllowed.RawKey, entity.SelfRotateKeyInput{}); !errors.Is(err, entity.ErrKeyNotActiveForRotation) {
+		t.Errorf("expected ErrKeyNotActiveForRotation for rotating key, got %v", err)
+	}
+
+	// 新キーは allow_self_rotate=true を引き継ぎ、カスタム猶予期間 (48h) で再ローテーション可能
+	rotOut2, err := uc.SelfRotateKey(ctx, rotOut.NewRawKey, entity.SelfRotateKeyInput{GracePeriodHours: 48})
+	if err != nil {
+		t.Fatalf("SelfRotateKey with new key failed: %v", err)
+	}
+	if time.Until(rotOut2.GracePeriodExpiresAt) < 47*time.Hour {
+		t.Errorf("expected ~48h custom grace period, got %v", rotOut2.GracePeriodExpiresAt)
+	}
+
+	// 2. allow_self_rotate: false は拒否
+	createdDisallowed, err := uc.CreateKey(ctx, entity.CreateKeyInput{
+		Name:      "Self Rotate Disabled",
+		ServiceID: "svc-no-self",
+		Scopes:    []string{"llm:*"},
+	})
+	if err != nil {
+		t.Fatalf("CreateKey failed: %v", err)
+	}
+	if _, err := uc.SelfRotateKey(ctx, createdDisallowed.RawKey, entity.SelfRotateKeyInput{}); !errors.Is(err, entity.ErrSelfRotateNotAllowed) {
+		t.Errorf("expected ErrSelfRotateNotAllowed, got %v", err)
+	}
+
+	// 3. suspended / revoked / expired / 不明キーの拒否
+	for _, tc := range []struct {
+		name string
+		raw  string
+		mod  func(k *entity.APIKey)
+	}{
+		{
+			name: "suspended",
+			raw:  "tlge-live-suspended-self-rot",
+			mod: func(k *entity.APIKey) {
+				k.Status = entity.StatusSuspended
+				k.IsActive = false
+			},
+		},
+		{
+			name: "revoked",
+			raw:  "tlge-live-revoked-self-rot",
+			mod: func(k *entity.APIKey) {
+				k.Status = entity.StatusRevoked
+				k.IsActive = false
+			},
+		},
+		{
+			name: "expired",
+			raw:  "tlge-live-expired-self-rot",
+			mod: func(k *entity.APIKey) {
+				past := time.Now().Add(-time.Hour).Unix()
+				k.ExpiresAt = &past
+			},
+		},
+	} {
+		hash := mustHashKey(t, tc.raw)
+		k := &entity.APIKey{
+			PK:              "KEY#" + hash,
+			KeyID:           "kid-" + tc.name,
+			ServiceID:       "svc",
+			Status:          entity.StatusActive,
+			IsActive:        true,
+			AllowSelfRotate: true,
+		}
+		tc.mod(k)
+		keysByHash[hash] = k
+
+		if _, err := uc.SelfRotateKey(ctx, tc.raw, entity.SelfRotateKeyInput{}); !errors.Is(err, entity.ErrInvalidAPIKey) {
+			t.Errorf("%s: expected ErrInvalidAPIKey, got %v", tc.name, err)
+		}
+	}
+
+	if _, err := uc.SelfRotateKey(ctx, "tlge-live-unknown", entity.SelfRotateKeyInput{}); !errors.Is(err, entity.ErrInvalidAPIKey) {
+		t.Errorf("unknown key: expected ErrInvalidAPIKey, got %v", err)
+	}
+
+	// 4. 猶予期間範囲外 (-1, 169)
+	for _, hours := range []int{-1, 169} {
+		if _, err := uc.SelfRotateKey(ctx, rotOut2.NewRawKey, entity.SelfRotateKeyInput{GracePeriodHours: hours}); !errors.Is(err, entity.ErrInvalidGracePeriod) {
+			t.Errorf("grace_period_hours=%d: expected ErrInvalidGracePeriod, got %v", hours, err)
+		}
+	}
+}
+
+func TestKeyUsecase_GetSelfKey(t *testing.T) {
+	ctx := context.Background()
+	keysByHash := make(map[string]*entity.APIKey)
+	repo := &MockKeyRepository{
+		GetKeyByHashFunc: func(ctx context.Context, keyHash string) (*entity.APIKey, error) {
+			return keysByHash[keyHash], nil
+		},
+	}
+	uc := NewKeyUsecase(repo, testHashSecret)
+
+	// 1. active キー取得成功
+	rawActive := "tlge-live-selfget-active"
+	hashActive := mustHashKey(t, rawActive)
+	keysByHash[hashActive] = &entity.APIKey{
+		PK:              "KEY#" + hashActive,
+		KeyID:           "kid-active",
+		KeyPrefix:       "tlge-live-self",
+		ServiceID:       "svc-get",
+		Status:          entity.StatusActive,
+		IsActive:        true,
+		AllowSelfRotate: true,
+	}
+	gotActive, err := uc.GetSelfKey(ctx, rawActive)
+	if err != nil {
+		t.Fatalf("GetSelfKey active failed: %v", err)
+	}
+	if gotActive.KeyID != "kid-active" || !gotActive.AllowSelfRotate {
+		t.Errorf("unexpected active self key: %+v", gotActive)
+	}
+
+	// 2. 猶予期間内 rotating キー取得成功 & OldKeyHash マスク確認
+	rawRotValid := "tlge-live-selfget-rot-valid"
+	hashRotValid := mustHashKey(t, rawRotValid)
+	keysByHash[hashRotValid] = &entity.APIKey{
+		PK:        "KEY#" + hashRotValid,
+		KeyID:     "kid-rot-valid",
+		ServiceID: "svc-get",
+		Status:    entity.StatusRotating,
+		IsActive:  true,
+		Rotation: &entity.RotationMeta{
+			OldKeyHash:           hashRotValid,
+			GracePeriodExpiresAt: time.Now().Add(time.Hour),
+		},
+	}
+	gotRot, err := uc.GetSelfKey(ctx, rawRotValid)
+	if err != nil {
+		t.Fatalf("GetSelfKey rotating valid failed: %v", err)
+	}
+	if gotRot.Rotation == nil || gotRot.Rotation.OldKeyHash != "" {
+		t.Errorf("expected Rotation.OldKeyHash to be masked, got %+v", gotRot.Rotation)
+	}
+	if keysByHash[hashRotValid].Rotation.OldKeyHash != hashRotValid {
+		t.Errorf("expected stored key Rotation.OldKeyHash to remain unchanged")
+	}
+
+	// 3. 無効ケース (猶予期限切れ rotating / suspended / revoked / expired / 不明)
+	rawRotExpired := "tlge-live-selfget-rot-expired"
+	hashRotExpired := mustHashKey(t, rawRotExpired)
+	keysByHash[hashRotExpired] = &entity.APIKey{
+		PK:       "KEY#" + hashRotExpired,
+		KeyID:    "kid-rot-exp",
+		Status:   entity.StatusRotating,
+		IsActive: true,
+		Rotation: &entity.RotationMeta{
+			OldKeyHash:           hashRotExpired,
+			GracePeriodExpiresAt: time.Now().Add(-time.Minute),
+		},
+	}
+
+	rawSusp := "tlge-live-selfget-susp"
+	hashSusp := mustHashKey(t, rawSusp)
+	keysByHash[hashSusp] = &entity.APIKey{PK: "KEY#" + hashSusp, KeyID: "kid-susp", Status: entity.StatusSuspended, IsActive: false}
+
+	rawRev := "tlge-live-selfget-rev"
+	hashRev := mustHashKey(t, rawRev)
+	keysByHash[hashRev] = &entity.APIKey{PK: "KEY#" + hashRev, KeyID: "kid-rev", Status: entity.StatusRevoked, IsActive: false}
+
+	rawExp := "tlge-live-selfget-exp"
+	hashExp := mustHashKey(t, rawExp)
+	past := time.Now().Add(-time.Hour).Unix()
+	keysByHash[hashExp] = &entity.APIKey{PK: "KEY#" + hashExp, KeyID: "kid-exp", Status: entity.StatusActive, IsActive: true, ExpiresAt: &past}
+
+	for _, raw := range []string{rawRotExpired, rawSusp, rawRev, rawExp, "tlge-live-unknown", ""} {
+		if _, err := uc.GetSelfKey(ctx, raw); !errors.Is(err, entity.ErrInvalidAPIKey) {
+			t.Errorf("raw=%q expected ErrInvalidAPIKey, got %v", raw, err)
+		}
+	}
+}
+
+func TestKeyUsecase_SelfRevokeKey(t *testing.T) {
+	ctx := context.Background()
+	keysByHash := make(map[string]*entity.APIKey)
+	repo := &MockKeyRepository{
+		GetKeyByHashFunc: func(ctx context.Context, keyHash string) (*entity.APIKey, error) {
+			return keysByHash[keyHash], nil
+		},
+		UpdateKeyStatusFunc: func(ctx context.Context, keyHash string, status entity.KeyStatus, isActive bool) error {
+			if k, ok := keysByHash[keyHash]; ok {
+				k.Status = status
+				k.IsActive = isActive
+			}
+			return nil
+		},
+	}
+	uc := NewKeyUsecase(repo, testHashSecret)
+
+	// 1. active キーは allow_self_rotate の有無に関わらず ErrSelfRevokeNotAllowed
+	for _, tc := range []struct {
+		name            string
+		raw             string
+		allowSelfRotate bool
+	}{
+		{name: "active with allow_self_rotate=true", raw: "tlge-live-selfrev-active-allowed", allowSelfRotate: true},
+		{name: "active with allow_self_rotate=false", raw: "tlge-live-selfrev-active-disallowed", allowSelfRotate: false},
+	} {
+		hash := mustHashKey(t, tc.raw)
+		keysByHash[hash] = &entity.APIKey{
+			PK:              "KEY#" + hash,
+			KeyID:           "kid-" + tc.name,
+			KeyPrefix:       "tlge-live-self",
+			Status:          entity.StatusActive,
+			IsActive:        true,
+			AllowSelfRotate: tc.allowSelfRotate,
+		}
+		if _, err := uc.SelfRevokeKey(ctx, tc.raw); !errors.Is(err, entity.ErrSelfRevokeNotAllowed) {
+			t.Errorf("%s: expected ErrSelfRevokeNotAllowed, got %v", tc.name, err)
+		}
+	}
+
+	// 2. rotating 中の旧キーは自己失効可能、失効後は GetSelfKey も拒否される
+	rawRotating := "tlge-live-selfrev-rotating"
+	hashRotating := mustHashKey(t, rawRotating)
+	keysByHash[hashRotating] = &entity.APIKey{
+		PK:              "KEY#" + hashRotating,
+		KeyID:           "kid-rev-rot",
+		KeyPrefix:       "tlge-live-self",
+		Status:          entity.StatusRotating,
+		IsActive:        true,
+		AllowSelfRotate: false,
+		Rotation: &entity.RotationMeta{
+			OldKeyHash:           hashRotating,
+			GracePeriodExpiresAt: time.Now().Add(time.Hour),
+		},
+	}
+	revOut, err := uc.SelfRevokeKey(ctx, rawRotating)
+	if err != nil {
+		t.Fatalf("SelfRevokeKey rotating old key failed: %v", err)
+	}
+	if revOut.Status != string(entity.StatusRevoked) || revOut.KeyID != "kid-rev-rot" {
+		t.Errorf("unexpected SelfRevokeKey output: %+v", revOut)
+	}
+	if _, err := uc.GetSelfKey(ctx, rawRotating); !errors.Is(err, entity.ErrInvalidAPIKey) {
+		t.Errorf("expected GetSelfKey to fail after self-revoke, got %v", err)
+	}
 }

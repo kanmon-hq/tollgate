@@ -63,8 +63,9 @@ func main() {
 		limiter := ratelimit.NewInMemoryRateLimiter(time.Minute)
 		defer limiter.Stop()
 
-		keyUsecase := usecase.NewKeyUsecase(sqliteRepo)
-		verifyUsecase := usecase.NewVerifyUsecase(sqliteRepo, limiter)
+		const benchHashSecret = "bench-api-key-hash-secret"
+		keyUsecase := usecase.NewKeyUsecase(sqliteRepo, benchHashSecret)
+		verifyUsecase := usecase.NewVerifyUsecase(sqliteRepo, limiter, benchHashSecret)
 
 		routes := []*config.RouteConfig{
 			{

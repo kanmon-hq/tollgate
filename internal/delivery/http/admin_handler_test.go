@@ -89,6 +89,9 @@ func (m *fullMockKeyRepo) UpdateKeySettings(ctx context.Context, keyHash string,
 	if input.Name != nil {
 		k.Name = *input.Name
 	}
+	if input.AllowSelfRotate != nil {
+		k.AllowSelfRotate = *input.AllowSelfRotate
+	}
 	return k, nil
 }
 
@@ -98,10 +101,15 @@ func (m *fullMockKeyRepo) RotateKey(ctx context.Context, params entity.RotateKey
 		return nil, nil
 	}
 	oldK.Status = entity.StatusRotating
+	oldK.Rotation = &entity.RotationMeta{
+		OldKeyHash:           params.OldKeyHash,
+		GracePeriodExpiresAt: params.GracePeriodExpiresAt,
+	}
 	newK := *oldK
 	newK.PK = "KEY#" + params.NewKeyHash
 	newK.KeyPrefix = params.NewKeyPrefix
 	newK.Status = entity.StatusActive
+	newK.Rotation = nil
 	m.keysByHash[params.NewKeyHash] = &newK
 	return &newK, nil
 }
@@ -158,12 +166,23 @@ func (m *fullMockKeyRepo) RevokeKeysByTenantID(ctx context.Context, tenantID str
 
 
 
+const testHashSecret = "test-api-key-hash-secret"
+
+func mustHashKey(t *testing.T, rawKey string) string {
+	t.Helper()
+	hash, err := usecase.HashKey(rawKey, testHashSecret)
+	if err != nil {
+		t.Fatalf("HashKey failed: %v", err)
+	}
+	return hash
+}
+
 func TestAdminAPI_FullOperations(t *testing.T) {
 	repo := newFullMockKeyRepo()
-	keyUsecase := usecase.NewKeyUsecase(repo)
+	keyUsecase := usecase.NewKeyUsecase(repo, testHashSecret)
 	inMemLimiter := ratelimit.NewInMemoryRateLimiter(time.Minute)
 	defer inMemLimiter.Stop()
-	verifyUsecase := usecase.NewVerifyUsecase(repo, inMemLimiter)
+	verifyUsecase := usecase.NewVerifyUsecase(repo, inMemLimiter, testHashSecret)
 
 	adminKey := "test-secret-123"
 	cfg := &config.Config{

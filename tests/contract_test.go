@@ -29,8 +29,9 @@ func TestContract_SecurityAndMultiTenant(t *testing.T) {
 	limiter := ratelimit.NewInMemoryRateLimiter(time.Minute)
 	defer limiter.Stop()
 
-	keyUsecase := usecase.NewKeyUsecase(repo)
-	verifyUsecase := usecase.NewVerifyUsecase(repo, limiter)
+	const contractHashSecret = "contract-test-hash-secret"
+	keyUsecase := usecase.NewKeyUsecase(repo, contractHashSecret)
+	verifyUsecase := usecase.NewVerifyUsecase(repo, limiter, contractHashSecret)
 
 	// 2. モックアップストリーム（宛先マイクロサービス）
 	var lastReceivedHeader http.Header

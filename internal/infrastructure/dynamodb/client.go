@@ -252,7 +252,7 @@ func (r *DynamoDBRepository) UpdateKeySettings(ctx context.Context, keyHash stri
 	pk := "KEY#" + keyHash
 	now := time.Now().UTC().Format(time.RFC3339)
 
-	updates := make([]string, 0, 5)
+	updates := make([]string, 0, 6)
 	updates = append(updates, "updated_at = :now")
 
 	exprVals := map[string]types.AttributeValue{
@@ -280,6 +280,10 @@ func (r *DynamoDBRepository) UpdateKeySettings(ctx context.Context, keyHash stri
 	if input.MonthlyQuota != nil {
 		updates = append(updates, "monthly_quota = :quota")
 		exprVals[":quota"] = &types.AttributeValueMemberN{Value: strconv.FormatInt(*input.MonthlyQuota, 10)}
+	}
+	if input.AllowSelfRotate != nil {
+		updates = append(updates, "allow_self_rotate = :asr")
+		exprVals[":asr"] = &types.AttributeValueMemberBOOL{Value: *input.AllowSelfRotate}
 	}
 
 	inputParam := &dynamodb.UpdateItemInput{

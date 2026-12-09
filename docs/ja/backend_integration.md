@@ -32,7 +32,7 @@ Tollgate での検証成功時、バックエンドサービスへ転送され�
 
 | ヘッダー名 | 必須性 | 型 / フォーマット | 説明 |
 |---|---|---|---|
-| `X-Tenant-ID` | **必須 (常に付与)** | 文字列 (UUID / 識別子) | **テナント ID**。下流サービスでのマルチテナントデータ分離・アクセスコントロールのキーとして使用する。<br>・**テナントキー**: キー固定の `tenant_id` を付与（クライアント指定値と不一致の場合は `403 Forbidden` で遮断）。<br>・**サービスキー**: クライアントが指定した動的 `X-Tenant-ID` を透過フォワード（未指定時は `400 Bad Request`）。 |
+| `X-Tenant-ID` | **原則必須** *(設定で任意化可)* | 文字列 (UUID / 識別子) | **テナント ID**。下流サービスでのマルチテナントデータ分離・アクセスコントロールのキーとして使用する。<br>・**テナントキー**: キー固定の `tenant_id` を付与（クライアント指定値と不一致の場合は `403 Forbidden` で遮断）。<br>・**サービスキー**: クライアントが指定した動的 `X-Tenant-ID` を透過フォワード（デフォルトは未指定時 `400 Bad Request`、`REQUIRE_TENANT_ID=false` またはルート設定 `"require_tenant_id": false` で任意化可能）。 |
 | `X-Key-ID` | **必須 (常に付与)** | 文字列 (UUID) | 使用された API キーの一意な ID。監査ログやキー単位の利用状況追跡に使用する。 |
 | `X-Key-Prefix` | **必須 (常に付与)** | 文字列 (例: `tlge-live-8f9c`) | API キーの先頭プレフィックス識別子。ログ出力やトラブルシューティングでのキー特定に使用する。 |
 | `X-Service-ID` | **必須 (常に付与)** | 文字列 | 呼び出し元サービス識別子。API キー発行時に設定された `service_id` が常に付与される（クライアント指定値と不一致の場合は `403 Forbidden` で遮断）。 |
@@ -58,7 +58,7 @@ Tollgate リバースプロキシは、クライアントからのヘッダー�
    - 外部からのユーザーコンテキストヘッダー（`X-User-Id` 等）は**すべて除去**。
 2. **サービスキー（API キーに `tenant_id` が未設定、`service_id` が設定されている場合）**:
    - クライアントが `X-Tenant-ID` を**指定**した場合：クライアント指定値をそのまま透過フォワード。キーの `service_id` を `X-Service-ID` に自動注入（クライアント指定値と不一致の場合は **`403 Forbidden` (`service_mismatch`)** で拒絶）。
-   - クライアントが `X-Tenant-ID` を**未指定**の場合：**`400 Bad Request` (`missing_tenant_id`)** で拒絶（エンド顧客特定不可）。
+   - クライアントが `X-Tenant-ID` を**未指定**の場合：デフォルト（`REQUIRE_TENANT_ID=true`）では **`400 Bad Request` (`missing_tenant_id`)** で拒絶。`REQUIRE_TENANT_ID=false` またはルート個別 `"require_tenant_id": false` 指定時は `X-Tenant-ID` を付与せず通過。
    - ユーザーコンテキストヘッダー（`X-User-Id`, `X-Signature` 等）を**そのまま透過**。
 
 ### ヘッダーの具体例
@@ -85,7 +85,7 @@ Tollgate リバースプロキシは、クライアントからのヘッダー�
    - キーの `service_id` を `X-Service-ID` に自動注入（クライアント指定値と不一致の場合は **`403 Forbidden` (`service_mismatch`)** で拒絶）。
 2. **サービスキー（API キーに `tenant_id` が未設定、`service_id` が設定されている場合）**:
    - クライアントが `X-Tenant-ID` を**指定**した場合：クライアント指定値をそのまま透過フォワード。キーの `service_id` を `X-Service-ID` に自動注入（クライアント指定値と不一致の場合は **`403 Forbidden` (`service_mismatch`)** で拒絶）。
-   - クライアントが `X-Tenant-ID` を**未指定**の場合：**`400 Bad Request` (`missing_tenant_id`)** で拒絶（エンド顧客特定不可）。
+   - クライアントが `X-Tenant-ID` を**未指定**の場合：デフォルト（`REQUIRE_TENANT_ID=true`）では **`400 Bad Request` (`missing_tenant_id`)** で拒絶。`REQUIRE_TENANT_ID=false` またはルート個別 `"require_tenant_id": false` 指定時は `X-Tenant-ID` を付与せず通過。
 
 ### ヘッダーの具体例
 

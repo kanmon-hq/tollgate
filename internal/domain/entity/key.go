@@ -11,6 +11,16 @@ var (
 	ErrServiceIDRequired = errors.New("service_id is required")
 	// ErrTenantOrServiceRequired は後方互換のためのエラー定義
 	ErrTenantOrServiceRequired = errors.New("either tenant_id or service_id must be specified")
+	// ErrInvalidAPIKey は提示された API キーが無効・停止・失効または期限切れの場合のエラー
+	ErrInvalidAPIKey = errors.New("invalid or inactive api key")
+	// ErrSelfRotateNotAllowed はセルフ・ローテーションが許可されていないキーに対するエラー
+	ErrSelfRotateNotAllowed = errors.New("self-rotation is not enabled for this api key")
+	// ErrKeyNotActiveForRotation は active 以外の状態（rotating 等）のキーをセルフ・ローテーションしようとした場合のエラー
+	ErrKeyNotActiveForRotation = errors.New("only active keys can be self-rotated")
+	// ErrInvalidGracePeriod はセルフ・ローテーションの猶予期間が許容範囲外の場合のエラー
+	ErrInvalidGracePeriod = errors.New("grace_period_hours must be between 1 and 168")
+	// ErrSelfRevokeNotAllowed は許可されていないキーに対する自己失効エラー
+	ErrSelfRevokeNotAllowed = errors.New("self-revocation is only allowed for rotating keys")
 )
 
 // KeyStatus は API キーの状態を表す型
@@ -42,9 +52,10 @@ type APIKey struct {
 	MonthlyQuota      int64         `dynamodbav:"monthly_quota" json:"monthly_quota"`                   // 月間上限 (0: 無制限)
 	CurrentMonthUsage int64         `dynamodbav:"current_month_usage" json:"current_month_usage"`       // 当月利用数
 	CurrentMonth      string        `dynamodbav:"current_month" json:"current_month"`                   // YYYY-MM
-	Status            KeyStatus     `dynamodbav:"status" json:"status"`                                 // active, suspended, rotating, revoked
-	IsActive          bool          `dynamodbav:"is_active" json:"is_active"`                           // 有効フラグ
-	LastUsedAt        *time.Time    `dynamodbav:"last_used_at,omitempty" json:"last_used_at,omitempty"` // 最終利用日時
+	Status            KeyStatus     `dynamodbav:"status" json:"status"`                                     // active, suspended, rotating, revoked
+	IsActive          bool          `dynamodbav:"is_active" json:"is_active"`                               // 有効フラグ
+	AllowSelfRotate   bool          `dynamodbav:"allow_self_rotate,omitempty" json:"allow_self_rotate"`     // セルフ・ローテーション許可
+	LastUsedAt        *time.Time    `dynamodbav:"last_used_at,omitempty" json:"last_used_at,omitempty"`     // 最終利用日時
 	Rotation          *RotationMeta `dynamodbav:"rotation_meta,omitempty" json:"rotation_meta,omitempty"`
 	ExpiresAt         *int64        `dynamodbav:"expires_at,omitempty" json:"expires_at,omitempty"` // Unix 秒 (TTL)
 	ItemType          string        `dynamodbav:"item_type,omitempty" json:"-"`                     // GSI_AllKeys Partition Key ("KEY")
@@ -66,9 +77,10 @@ type CreateKeyInput struct {
 	TenantID     string   `json:"tenant_id,omitempty" doc:"所属テナント ID (サービスキーの場合は省略可)" example:"dept-risk-01"`
 	ServiceID    string   `json:"service_id" doc:"呼び出し元サービス識別子" required:"true" example:"finance-app"`
 	Scopes       []string `json:"scopes" doc:"許可スコープ一覧 (例: llm:*, ai:workflows:execute, mcp:tools:execute)" required:"true" example:"[\"llm:*\", \"ai:workflows:execute\", \"mcp:tools:execute\"]"`
-	RateLimitRPM int      `json:"rate_limit_rpm,omitempty" doc:"分間リクエスト上限 (デフォルト: 600)" default:"600" example:"600"`
-	MonthlyQuota int64    `json:"monthly_quota,omitempty" doc:"月間最大リクエスト上限 (0: 無制限)" default:"0" example:"100000"`
-	ExpiresIn    int64    `json:"expires_in,omitempty" doc:"有効期間 (秒)。未指定時は無期限" example:"2592000"`
+	RateLimitRPM    int      `json:"rate_limit_rpm,omitempty" doc:"分間リクエスト上限 (デフォルト: 600)" default:"600" example:"600"`
+	MonthlyQuota    int64    `json:"monthly_quota,omitempty" doc:"月間最大リクエスト上限 (0: 無制限)" default:"0" example:"100000"`
+	ExpiresIn       int64    `json:"expires_in,omitempty" doc:"有効期間 (秒)。未指定時は無期限" example:"2592000"`
+	AllowSelfRotate bool     `json:"allow_self_rotate,omitempty" doc:"自身の現行 API キーによるセルフ・ローテーションを許可するか (デフォルト: false)"`
 }
 
 // Validate は入力パラメータの妥当性を検証する (ServiceID 必須)
@@ -87,15 +99,21 @@ type CreateKeyOutput struct {
 
 // UpdateKeyInput は API キー設定変更の入力パラメータ
 type UpdateKeyInput struct {
-	Name         *string   `json:"name,omitempty" doc:"更新後のキー名称"`
-	Scopes       *[]string `json:"scopes,omitempty" doc:"更新後のスコープ一覧"`
-	RateLimitRPM *int      `json:"rate_limit_rpm,omitempty" doc:"更新後の分間上限"`
-	MonthlyQuota *int64    `json:"monthly_quota,omitempty" doc:"更新後の月間上限"`
+	Name            *string   `json:"name,omitempty" doc:"更新後のキー名称"`
+	Scopes          *[]string `json:"scopes,omitempty" doc:"更新後のスコープ一覧"`
+	RateLimitRPM    *int      `json:"rate_limit_rpm,omitempty" doc:"更新後の分間上限"`
+	MonthlyQuota    *int64    `json:"monthly_quota,omitempty" doc:"更新後の月間上限"`
+	AllowSelfRotate *bool     `json:"allow_self_rotate,omitempty" doc:"セルフ・ローテーション許可フラグの更新"`
 }
 
 // RotateKeyInput はゼロダウンタイム・ローテーションの入力パラメータ
 type RotateKeyInput struct {
 	GracePeriodHours int `json:"grace_period_hours,omitempty" doc:"旧キーが引き続き有効となる猶予期間 (時間, デフォルト: 24)" default:"24" example:"24"`
+}
+
+// SelfRotateKeyInput は API キー自身によるセルフ・ローテーションの入力パラメータ
+type SelfRotateKeyInput struct {
+	GracePeriodHours int `json:"grace_period_hours,omitempty" doc:"旧キーが引き続き有効となる猶予期間 (時間, デフォルト: 24, 最大: 168)" default:"24" example:"24"`
 }
 
 // RotateKeyParams はリポジトリ層でローテーションを実行する際のパラメータ
@@ -112,6 +130,14 @@ type RotateKeyOutput struct {
 	KeyPrefix            string    `json:"key_prefix"`
 	NewRawKey            string    `json:"new_raw_key" doc:"新しく生成された平文 API キー"`
 	GracePeriodExpiresAt time.Time `json:"grace_period_expires_at" doc:"旧キーが自動失効する日時"`
+}
+
+// SelfRevokeKeyOutput は API キー自身による自己失効の結果
+type SelfRevokeKeyOutput struct {
+	KeyID     string `json:"key_id"`
+	KeyPrefix string `json:"key_prefix"`
+	Status    string `json:"status" default:"revoked"`
+	Message   string `json:"message" example:"key revoked successfully"`
 }
 
 // VerifyKeyInput は他サービス (ai_engine / mcp_gateway / llm_gateway) からのキー検証リクエスト

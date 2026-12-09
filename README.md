@@ -87,26 +87,36 @@ Requires master administrative secret in `Authorization: Bearer <ADMIN_API_KEY>`
 | `POST` | `/v1/admin/keys` | Create a new API key (returns plain-text key once) |
 | `GET` | `/v1/admin/keys` | List API keys (supports `tenant_id` and `service_id` filters) |
 | `GET` | `/v1/admin/keys/{key_id}` | Retrieve key metadata |
-| `PATCH` | `/v1/admin/keys/{key_id}` | Update key properties (`name`, `rate_limit_rpm`, `monthly_quota`) |
+| `PATCH` | `/v1/admin/keys/{key_id}` | Update key properties (`name`, `scopes`, `rate_limit_rpm`, `monthly_quota`, `allow_self_rotate`) |
 | `POST` | `/v1/admin/keys/{key_id}/suspend` | Suspend API key (temporary deactivation) |
 | `POST` | `/v1/admin/keys/{key_id}/resume` | Resume suspended API key |
 | `POST` | `/v1/admin/keys/{key_id}/rotate` | Zero-downtime key rotation (issues new key with grace period) |
 | `DELETE` | `/v1/admin/keys/{key_id}` | Permanently delete and invalidate key |
 | `POST` | `/v1/admin/tenants/{tenant_id}/revoke` | Bulk revoke all keys for a tenant (idempotent offboarding) |
 
-### 2. Key Verification API (`/v1/admin/verify`)  
+### 2. Self-Service Key API (`/v1/keys/self`)  
+
+Allows a calling service to inspect, rotate, or revoke its own API key (`Authorization: Bearer <RAW_KEY>`) without holding `ADMIN_API_KEY`.
+
+| Method | Endpoint | Description |
+| :--- | :--- | :--- |
+| `GET` | `/v1/keys/self` | Inspect metadata (`status`, `expires_at`, `scopes`, usage) for the authenticated API key |
+| `POST` | `/v1/keys/self/rotate` | Issue a new key for the active key and mark the old key as `rotating` (`allow_self_rotate: true` required; grace period 1–168h, default 24h) |
+| `POST` | `/v1/keys/self/revoke` | Immediately revoke an old `rotating` key before grace period expiration |
+
+### 3. Key Verification API (`/v1/admin/verify`)  
 
 | Method | Endpoint | Description |
 | :--- | :--- | :--- |
 | `POST` | `/v1/admin/verify` | Direct verification and quota consumption endpoint for backend services |
 
-### 3. Reverse Proxy (`/*`)  
+### 4. Reverse Proxy (`/*`)  
 
 | Method | Endpoint | Description |
 | :--- | :--- | :--- |
 | `ANY` | `/*` | Transparent proxy forwarding to routes defined in `PROXY_ROUTES` |
 
-### 4. Operations & Observability  
+### 5. Operations & Observability  
 
 | Method | Endpoint | Description |
 | :--- | :--- | :--- |
@@ -125,7 +135,10 @@ Key environment variables (see [`.env.example`](.env.example) for details):
 
 | Variable | Default | Required | Description |
 | :--- | :--- | :---: | :--- |
-| `ADMIN_API_KEY` | *(empty)* | Recommended | Master secret protecting `/v1/admin/*`. Rejects with 401 if unset (Fail-Fast) |
+| `ADMIN_API_KEY` | *(empty)* | Recommended | Master secret protecting `/v1/admin/*` (supports comma-separated multiple keys). Rejects with 401 if unset (Fail-Fast) |
+| `ADMIN_API_KEY_PREVIOUS` | *(empty)* | Optional | Previous master secret accepted during zero-downtime key rotation (supports comma-separated multiple keys) |
+| `API_KEY_HASH_SECRET` | *(empty)* | Required | Secret used for HMAC-SHA256 hashing of API keys. Server fails to start if unset (Fail-Fast) |
+| `CORS_ALLOWED_ORIGINS` | *(empty)* | Optional | Comma-separated allowed CORS origins (or `*` to allow all). CORS is disabled when unset |
 | `DB_BACKEND` | `dynamodb` | Optional | Storage engine: `dynamodb`, `sqlite`, `cosmosdb`, `firestore` |
 | `AWS_REGION` | `ap-northeast-1` | Optional | AWS region for DynamoDB |
 | `DYNAMODB_TABLE_NAME` | `TollgateAPIKeys` | Optional | DynamoDB table name |
@@ -136,11 +149,51 @@ Key environment variables (see [`.env.example`](.env.example) for details):
 | `REDIS_ADDR` | `redis:6379` | Optional | Redis / Valkey host & port |
 | `VALKEY_URL` | *(empty)* | Optional | Full Redis / Valkey URL connection string |
 | `PORT` | `8000` | Optional | HTTP listen port |
-| `PROXY_ROUTES` | *(empty)* | Optional | Dynamic routing rules JSON array string |
+| `PROXY_ROUTES` | *(empty)* | Optional | Dynamic routing rules JSON array string (supports per-route `"require_tenant_id"`) |
 | `ROUTES_CONFIG_FILE` | *(empty)* | Optional | Path to routing configuration file |
+| `REQUIRE_TENANT_ID` | `true` | Optional | Require `X-Tenant-ID` header for service keys without a bound tenant (`false` makes it optional; overridable per route via `require_tenant_id`) |
 | `KEY_CACHE_TTL` | `10` | Optional | In-memory key verification cache TTL in seconds (`0` to disable) |
 | `OPENAPI_PATH` | *(empty)* | Optional | Path to expose OpenAPI 3.1 schema (e.g. `/openapi.json`) |
 | `DOCS_PATH` | *(empty)* | Optional | Path to expose Scalar documentation UI (e.g. `/docs`) |
+
+---
+
+## Recommended Deployment & Network Architecture
+
+Tollgate is primarily designed for **service-to-service integration** (issuing and validating API keys across multiple services you operate). Do **not** expose administrative endpoints (`/v1/admin/*`) directly to the public internet.
+
+### Endpoint Exposure Boundaries
+
+| Endpoint | Authentication | Recommended Exposure | Notes |
+| :--- | :--- | :--- | :--- |
+| `/*` (Reverse Proxy) | API Key (`Bearer tlge-live-...`) | Internal VPC / Upstream Services (or behind public API gateway if needed) | Enforces scopes, RPM rate limits, monthly quotas, and tenant/service header injection |
+| `/v1/keys/self`, `POST /v1/keys/self/rotate`, `POST /v1/keys/self/revoke` | API Key (`Bearer tlge-live-...`) | Internal VPC / Calling Services | Self-inspection, opt-in self-rotation (`allow_self_rotate: true`), and post-rotation revocation |
+| `/v1/admin/*` (Management API) | `ADMIN_API_KEY` (`Bearer`) | **Private network / behind BFF or Auth Proxy only** | Place behind internal VPC/ALB, BFF, or an auth proxy (e.g., Cloudflare Access, OAuth2 Proxy) |
+| `/livez`, `/readyz`, `/healthz` | None | Load balancer / orchestrator only | Health probes for Kubernetes / ECS |
+| `/metrics`, `OPENAPI_PATH`, `DOCS_PATH` | None | Monitoring / dev network only | Leave `OPENAPI_PATH` and `DOCS_PATH` unset in production if schema/docs exposure is unnecessary |
+
+### Typical Topology
+
+```text
+[ Calling Services / Partner Clients ]
+   │  API Key: Bearer tlge-live-...
+   ▼
+[ Private Network / Gateway ] ──► Tollgate (/*) ──► Downstream Services
+
+[ Operators / Tollgate UI / BFF ]
+   │  Session / OIDC / Auth Proxy
+   ▼
+[ Authenticated BFF or Auth Proxy ]
+   │  Bearer <ADMIN_API_KEY> (same-origin proxy or VPC-internal)
+   ▼
+Tollgate (/v1/admin/*)
+```
+
+### Secret & CORS Operational Guidelines
+
+- **`CORS_ALLOWED_ORIGINS`**: Defaults to empty (CORS headers disabled). Prefer serving the management UI behind a same-origin BFF/reverse proxy; only specify an explicit origin allowlist (avoid `*` in production) when browser cross-origin access is required.
+- **`ADMIN_API_KEY`**: Used solely for verifying `/v1/admin/*` requests (not used for data encryption). If lost, update the environment variable and restart the container. For zero-downtime secret rotation procedures, see [Shared Secret & Master Key Rotation Guide](docs/secret_rotation_guide.md).
+- **`API_KEY_HASH_SECRET`**: Used as the HMAC-SHA256 key for stored API key digests. Rotating or losing this secret invalidates all existing issued API keys, so persist it in a secret manager (e.g., AWS Secrets Manager / GCP Secret Manager).
 
 ---
 
@@ -149,8 +202,9 @@ Key environment variables (see [`.env.example`](.env.example) for details):
 ### 1. Run with SQLite (Zero External Dependencies)
 
 ```bash
-# Set admin key and use embedded SQLite
+# Set admin key, hash secret, and use embedded SQLite
 export ADMIN_API_KEY="dev-secret-key"
+export API_KEY_HASH_SECRET="dev-hash-secret"
 export DB_BACKEND="sqlite"
 export RATE_LIMIT_BACKEND="memory"
 

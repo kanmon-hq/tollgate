@@ -23,11 +23,12 @@ type PathRule struct {
 
 // RouteConfig は動的ルーティングのルール定義
 type RouteConfig struct {
-	Prefix      string      `json:"prefix"`                 // マッチさせるパスプレフィックス (例: "/mcp")
-	Target      string      `json:"target"`                 // 転送先ベースURL (例: "http://mcp-gateway:8000")
-	Scope       string      `json:"scope,omitempty"`        // 必要な API キースコープ (例: "mcp:*")
-	StripPrefix bool        `json:"strip_prefix,omitempty"` // true の場合、転送時に Prefix を除去する
-	PathRules   []*PathRule `json:"path_rules,omitempty"`   // パス・メソッド単位の詳細スコープルール
+	Prefix          string      `json:"prefix"`                      // マッチさせるパスプレフィックス (例: "/mcp")
+	Target          string      `json:"target"`                      // 転送先ベースURL (例: "http://mcp-gateway:8000")
+	Scope           string      `json:"scope,omitempty"`             // 必要な API キースコープ (例: "mcp:*")
+	StripPrefix     bool        `json:"strip_prefix,omitempty"`      // true の場合、転送時に Prefix を除去する
+	RequireTenantID *bool       `json:"require_tenant_id,omitempty"` // サービスキー利用時に X-Tenant-ID を必須とするか (未指定時はグローバル設定)
+	PathRules       []*PathRule `json:"path_rules,omitempty"`        // パス・メソッド単位の詳細スコープルール
 }
 
 // Config は Tollgate アプリケーション全体の環境設定
@@ -39,11 +40,15 @@ type Config struct {
 	TableName        string
 	OpenAPIPath      string
 	DocsPath         string
-	KeyCacheTTL      time.Duration
-	AdminAPIKey      string
-	Routes           []*RouteConfig
-	ForwardTargetURL string
-	DBBackend        string // "dynamodb" (default) | "sqlite" | "cosmosdb" | "firestore"
+	KeyCacheTTL         time.Duration
+	AdminAPIKey         string
+	AdminAPIKeyPrevious string
+	APIKeyHashSecret    string
+	CORSAllowedOrigins []string
+	Routes             []*RouteConfig
+	ForwardTargetURL   string
+	RequireTenantID    bool   // サービスキー利用時の X-Tenant-ID 必須チェック既定値 (default: true)
+	DBBackend          string // "dynamodb" (default) | "sqlite" | "cosmosdb" | "firestore"
 	SQLitePath       string // default: "./tollgate.db"
 
 	// Cosmos DB 接続設定 (DB_BACKEND=cosmosdb 時)
@@ -74,6 +79,12 @@ func Load() (*Config, error) {
 	region := cmp.Or(os.Getenv("AWS_REGION"), "ap-northeast-1")
 	tableName := cmp.Or(os.Getenv("DYNAMODB_TABLE_NAME"), "TollgateAPIKeys")
 	adminAPIKey := os.Getenv("ADMIN_API_KEY")
+	adminAPIKeyPrevious := os.Getenv("ADMIN_API_KEY_PREVIOUS")
+	apiKeyHashSecret := os.Getenv("API_KEY_HASH_SECRET")
+	if strings.TrimSpace(apiKeyHashSecret) == "" {
+		return nil, fmt.Errorf("API_KEY_HASH_SECRET environment variable is required")
+	}
+	corsAllowedOrigins := parseCORSAllowedOrigins(os.Getenv("CORS_ALLOWED_ORIGINS"))
 
 	// OpenAPI & Docs パス正規化 (空文字でなければ先頭スラッシュ補完)
 	openapiPath := normalizePath(os.Getenv("OPENAPI_PATH"))
@@ -95,6 +106,15 @@ func Load() (*Config, error) {
 	routes, defaultTarget, err := loadRoutes()
 	if err != nil {
 		return nil, fmt.Errorf("failed to load proxy routes: %w", err)
+	}
+
+	requireTenantID := true
+	if reqTenantStr := strings.TrimSpace(os.Getenv("REQUIRE_TENANT_ID")); reqTenantStr != "" {
+		parsed, err := strconv.ParseBool(reqTenantStr)
+		if err != nil {
+			return nil, fmt.Errorf("invalid REQUIRE_TENANT_ID %q: %w", reqTenantStr, err)
+		}
+		requireTenantID = parsed
 	}
 
 	// DB バックエンド (dynamodb | sqlite | cosmosdb | firestore, デフォルト: dynamodb)
@@ -151,8 +171,12 @@ func Load() (*Config, error) {
 		DocsPath:            docsPath,
 		KeyCacheTTL:         keyCacheTTL,
 		AdminAPIKey:         adminAPIKey,
+		AdminAPIKeyPrevious: adminAPIKeyPrevious,
+		APIKeyHashSecret:    apiKeyHashSecret,
+		CORSAllowedOrigins:  corsAllowedOrigins,
 		Routes:              routes,
 		ForwardTargetURL:    defaultTarget,
+		RequireTenantID:     requireTenantID,
 		DBBackend:           dbBackend,
 		SQLitePath:          sqlitePath,
 		CosmosDBEndpoint:    cosmosEndpoint,
@@ -170,6 +194,14 @@ func Load() (*Config, error) {
 	}, nil
 }
 
+// ValidAdminAPIKeys は ADMIN_API_KEY および ADMIN_API_KEY_PREVIOUS から有効な管理キー一覧を重複除去して返す。
+func (c *Config) ValidAdminAPIKeys() []string {
+	if c == nil {
+		return nil
+	}
+	return splitUniqueCSV(nil, c.AdminAPIKey, c.AdminAPIKeyPrevious)
+}
+
 func normalizePath(p string) string {
 	if p == "" {
 		return ""
@@ -178,6 +210,41 @@ func normalizePath(p string) string {
 		return "/" + p
 	}
 	return p
+}
+
+// parseCORSAllowedOrigins はカンマ区切りの許可オリジン文字列を正規化・重複除去して返す。
+func parseCORSAllowedOrigins(raw string) []string {
+	return splitUniqueCSV(func(v string) string {
+		if v != "*" {
+			return strings.TrimRight(v, "/")
+		}
+		return v
+	}, raw)
+}
+
+func splitUniqueCSV(normalize func(string) string, raws ...string) []string {
+	seen := make(map[string]struct{})
+	var out []string
+	for _, raw := range raws {
+		if strings.TrimSpace(raw) == "" {
+			continue
+		}
+		for _, part := range strings.Split(raw, ",") {
+			v := strings.TrimSpace(part)
+			if normalize != nil {
+				v = normalize(v)
+			}
+			if v == "" {
+				continue
+			}
+			if _, exists := seen[v]; exists {
+				continue
+			}
+			seen[v] = struct{}{}
+			out = append(out, v)
+		}
+	}
+	return out
 }
 
 func loadRoutes() ([]*RouteConfig, string, error) {

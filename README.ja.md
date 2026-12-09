@@ -239,25 +239,35 @@ tollgate/
 | `POST` | `/v1/admin/keys` | 新規 API キー発行（平文キーは本レスポンスのみ開示） |
 | `GET` | `/v1/admin/keys` | 指定テナントの API キー一覧取得 (`?tenant_id=...`) |
 | `GET` | `/v1/admin/keys/{key_id}` | API キー詳細メタデータ取得 |
-| `PATCH` | `/v1/admin/keys/{key_id}` | API キー設定変更（名称、スコープ、レート上限等） |
+| `PATCH` | `/v1/admin/keys/{key_id}` | API キー設定変更（名称、スコープ、レート上限、`allow_self_rotate` 等） |
 | `POST` | `/v1/admin/keys/{key_id}/suspend` | API キーの一時停止（即座にリクエスト拒絶） |
 | `POST` | `/v1/admin/keys/{key_id}/resume` | 一時停止中 API キーの再開 |
 | `POST` | `/v1/admin/keys/{key_id}/rotate` | ゼロダウンタイム・キーローテーション（新キー発行 & 猶予期間設定） |
 | `DELETE` | `/v1/admin/keys/{key_id}` | API キーの物理削除・即時失効 |
 
-### 2. キー検証 API (`/v1/admin/verify`)  
+### 2. セルフサービス API (`/v1/keys/self`)  
+
+利用側サービスが `ADMIN_API_KEY` を持たずに、自身の現行 API キー（`Authorization: Bearer <RAW_KEY>`）のみでキー情報の参照・ローテーション・失効を行うためのエンドポイント。
+
+| メソッド | パス | 説明 |
+| :--- | :--- | :--- |
+| `GET` | `/v1/keys/self` | 自身の API キー情報（`status`、`expires_at`、`scopes`、利用量等）を取得 |
+| `POST` | `/v1/keys/self/rotate` | 自身の `active` キーをローテーションし新キーを発行（`allow_self_rotate: true` が必須、猶予期間 1〜168 時間、デフォルト 24 時間） |
+| `POST` | `/v1/keys/self/revoke` | ローテーション移行中の旧キー（`rotating`）を猶予期間満了前に即時失効 |
+
+### 3. キー検証 API (`/v1/admin/verify`)  
 
 | メソッド | パス | 説明 |
 | :--- | :--- | :--- |
 | `POST` | `/v1/admin/verify` | 内部サービス連携用キー検証 & レートリミット / クォータ判定（ADMIN_API_KEY 認証必須） |
 
-### 3. リバースプロキシ (`/*`)  
+### 4. リバースプロキシ (`/*`)  
 
 | メソッド | パス | 説明 |
 | :--- | :--- | :--- |
 | `ANY` | `/*` | `PROXY_ROUTES` にマッチした下流サービスへ認証・ヘッダー付与して透過転送 |
 
-### 4. 運用 & オブザーバビリティ  
+### 5. 運用 & オブザーバビリティ  
 
 | メソッド | パス | 説明 |
 | :--- | :--- | :--- |
@@ -276,7 +286,10 @@ tollgate/
 
 | 変数名 | デフォルト値 | 必須 | 説明 |
 | :--- | :--- | :---: | :--- |
-| `ADMIN_API_KEY` | *(空)* | 推奨 | 管理用 WebAPI (`/v1/admin/*`) を保護するマスターキー。未設定時は管理 API が 401 で遮断される (Fail-Fast) |
+| `ADMIN_API_KEY` | *(空)* | 推奨 | 管理用 WebAPI (`/v1/admin/*`) を保護するマスターキー（カンマ区切りで複数指定可）。未設定時は管理 API が 401 で遮断される (Fail-Fast) |
+| `ADMIN_API_KEY_PREVIOUS` | *(空)* | 任意 | ローテーション移行期間中に併用許可する旧マスターキー（カンマ区切りで複数指定可） |
+| `API_KEY_HASH_SECRET` | *(空)* | 必須 | API キーの HMAC-SHA256 ハッシュ化に使うシークレット。未設定時は起動時エラーとなる (Fail-Fast) |
+| `CORS_ALLOWED_ORIGINS` | *(空)* | 任意 | 許可する CORS オリジンのカンマ区切りリスト（`*` で全許可、未指定時は CORS 無効） |
 | `DB_BACKEND` | `dynamodb` | 任意 | DB バックエンド (`dynamodb`, `sqlite`, `cosmosdb`, `firestore`) |
 | `SQLITE_PATH` | `./tollgate.db` | 任意 | SQLite データベースファイルパス (`DB_BACKEND=sqlite` 時) |
 | `COSMOSDB_ENDPOINT` | *(空)* | 任意 | Azure Cosmos DB エンドポイント URL (`DB_BACKEND=cosmosdb` 時) |
@@ -296,11 +309,51 @@ tollgate/
 | `DYNAMODB_ENDPOINT` | *(AWS デフォルト)* | 任意 | DynamoDB Local / AWS Emulator 等のエンドポイント URL (`AWS_ENDPOINT_URL_DYNAMODB`, `AWS_ENDPOINT_URL` にフォールバック) |
 | `DYNAMODB_TLS_SERVER_NAME` | *(空)* | 任意 | カスタム HTTPS エンドポイント接続時の TLS ServerName 上書き (`AWS_CA_BUNDLE` と併用し `https://aws-emulator:9297` 接続時に `localhost` を指定する用途など) |
 | `KEY_CACHE_TTL` | `10` | 任意 | キー検証メタデータのインメモリキャッシュ保持秒数 (`0` で無効化) |
-| `PROXY_ROUTES` | *(空)* | 任意 | 動的ルーティング定義 (JSON 配列文字列) |
+| `PROXY_ROUTES` | *(空)* | 任意 | 動的ルーティング定義 (JSON 配列文字列、ルートごとの `"require_tenant_id"` 指定可) |
 | `ROUTES_CONFIG_FILE` | *(空)* | 任意 | ルーティング設定ファイルのローカルパス |
 | `FORWARD_TARGET_URL` | *(空)* | 任意 | ルート未マッチ時のフォールバック先 URL (未指定時は 404) |
+| `REQUIRE_TENANT_ID` | `true` | 任意 | サービスキー (`tenant_id` 未設定キー) 利用時に `X-Tenant-ID` ヘッダーを必須とするか (`false` で任意化、ルート単位の `require_tenant_id` で上書き可) |
 | `OPENAPI_PATH` | *(空)* | 任意 | OpenAPI 3.1 スキーマ公開パス (未指定時は非公開) |
 | `DOCS_PATH` | *(空)* | 任意 | Scalar ドキュメント UI 公開パス (未指定時は非公開) |
+
+---
+
+## 推奨デプロイ・ネットワーク構成
+
+Tollgate は、自組織が管理する複数サービス間（他サービスから API キーで保護されたサービスを利用する等）の**サービス間連携**を主なユースケースとして想定している。管理用エンドポイント（`/v1/admin/*`）をインターネットへ直接公開する運用は推奨しない。
+
+### エンドポイント別の公開境界
+
+| エンドポイント | 認証方式 | 推奨公開範囲 | 備考 |
+| :--- | :--- | :--- | :--- |
+| `/*` (リバースプロキシ) | API キー (`Bearer tlge-live-...`) | VPC 内・連携サービス間（必要に応じて外部ゲートウェイ経由） | スコープ・RPM レートリミット・月間クォータ検証および `X-Tenant-ID` / `X-Service-ID` 注入を実施 |
+| `/v1/keys/self`, `POST /v1/keys/self/rotate`, `POST /v1/keys/self/revoke` | API キー (`Bearer tlge-live-...`) | VPC 内・連携サービス間 | 自己参照、オプトイン式の自己ローテーション（`allow_self_rotate: true`）、切り替え後の自己失効 |
+| `/v1/admin/*` (管理 API) | `ADMIN_API_KEY` (`Bearer`) | **閉域網・BFF / 認証プロキシ背後限定（パブリック公開不可）** | 内部 VPC / 内部 ALB、認証済み BFF、または認証プロキシ（Cloudflare Access, OAuth2 Proxy 等）の背後に配置 |
+| `/livez`, `/readyz`, `/healthz` | なし | ロードバランサー / オーケストレーター限定 | Kubernetes / ECS 等のヘルスプローブ専用 |
+| `/metrics`, `OPENAPI_PATH`, `DOCS_PATH` | なし | 監視基盤・開発ネットワーク限定 | 本番環境で仕様書 UI が不要な場合は `OPENAPI_PATH` / `DOCS_PATH` を未設定にして無効化 |
+
+### 推奨トポロジー
+
+```text
+[ 呼び出し元サービス / 連携クライアント ]
+   │  API Key: Bearer tlge-live-...
+   ▼
+[ 閉域ネットワーク / Gateway ] ──► Tollgate (/*) ──► 下流サービス群
+
+[ 運用者 / Tollgate UI / BFF ]
+   │  セッション / OIDC / 認証プロキシ
+   ▼
+[ 認証済み BFF または認証プロキシ ]
+   │  Bearer <ADMIN_API_KEY>（同一オリジン中継または VPC 内部通信）
+   ▼
+Tollgate (/v1/admin/*)
+```
+
+### シークレット・CORS 運用指針
+
+- **`CORS_ALLOWED_ORIGINS`**: デフォルト（未設定）では CORS ヘッダーを付与しない。管理 UI は BFF やリバースプロキシ経由の同一オリジン構成を基本とし、ブラウザからのクロスオリジンアクセスが必要な場合にのみ許可オリジンを明示的に限定する（本番での `*` 指定は非推奨）。
+- **`ADMIN_API_KEY`**: 管理 API の認証比較専用であり、データの暗号化には使用しない。紛失時も環境変数を変更してコンテナを再起動すれば復旧できる。ダウンタイムなしのローテーション手順は [共有シークレット・マスターキー ローテーション手順書](docs/ja/secret_rotation_guide.md) を参照。
+- **`API_KEY_HASH_SECRET`**: 発行済み API キーの HMAC-SHA256 検証に使用する。変更・紛失すると既存の全 API キーが検証不能になるため、AWS Secrets Manager 等のシークレットストアで永続管理すること。
 
 ---
 
