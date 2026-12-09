@@ -331,4 +331,73 @@ func TestSQLRepository_AllowSelfRotateAndAutoMigrateCompatibility(t *testing.T) 
 	if legacyGot.AllowSelfRotate {
 		t.Errorf("expected legacy row AllowSelfRotate to default false")
 	}
+	if legacyGot.TTLSeconds != 0 {
+		t.Errorf("expected legacy row TTLSeconds to default 0, got %d", legacyGot.TTLSeconds)
+	}
+}
+
+func TestSQLRepository_TTLSecondsAndExpiration(t *testing.T) {
+	ctx := context.Background()
+	repo := setupTestSQLite(t)
+
+	nowStr := time.Now().UTC().Format(time.RFC3339)
+	exp1 := time.Now().UTC().Add(24 * time.Hour).Unix()
+	ttl1 := int64(24 * 3600)
+	key := &entity.APIKey{
+		PK:         "KEY#ttlhash1",
+		KeyID:      "key_ttl_1",
+		KeyPrefix:  "tlge-live-tt1",
+		Name:       "TTL Key",
+		ServiceID:  "svc_ttl",
+		Scopes:     []string{"llm:*"},
+		Status:     entity.StatusActive,
+		IsActive:   true,
+		ExpiresAt:  &exp1,
+		TTLSeconds: ttl1,
+		CreatedAt:  nowStr,
+		UpdatedAt:  nowStr,
+	}
+	if err := repo.PutKey(ctx, key); err != nil {
+		t.Fatalf("PutKey failed: %v", err)
+	}
+
+	got, err := repo.GetKeyByHash(ctx, "ttlhash1")
+	if err != nil || got == nil {
+		t.Fatalf("GetKeyByHash failed: %v", err)
+	}
+	if got.TTLSeconds != ttl1 || got.ExpiresAt == nil || *got.ExpiresAt != exp1 {
+		t.Fatalf("unexpected TTL/ExpiresAt: got ttl=%d exp=%v", got.TTLSeconds, got.ExpiresAt)
+	}
+
+	// RotateKey で UpdateExpires 反映
+	exp2 := time.Now().UTC().Add(48 * time.Hour).Unix()
+	ttl2 := int64(48 * 3600)
+	rotated, err := repo.RotateKey(ctx, entity.RotateKeyParams{
+		OldKeyHash:           "ttlhash1",
+		NewKeyHash:           "ttlhash2",
+		NewKeyPrefix:         "tlge-live-tt2",
+		GracePeriodExpiresAt: time.Now().Add(24 * time.Hour),
+		UpdateExpires:        true,
+		NewExpiresAt:         &exp2,
+		NewTTLSeconds:        ttl2,
+	})
+	if err != nil {
+		t.Fatalf("RotateKey failed: %v", err)
+	}
+	if rotated.TTLSeconds != ttl2 || rotated.ExpiresAt == nil || *rotated.ExpiresAt != exp2 {
+		t.Errorf("expected rotated TTL=%d exp=%d, got ttl=%d exp=%v", ttl2, exp2, rotated.TTLSeconds, rotated.ExpiresAt)
+	}
+
+	// UpdateKeySettings で NULL 無期限化
+	zero := int64(0)
+	cleared, err := repo.UpdateKeySettings(ctx, "ttlhash2", entity.UpdateKeyInput{
+		ExpiresAt:  &zero,
+		TTLSeconds: &zero,
+	})
+	if err != nil {
+		t.Fatalf("UpdateKeySettings clear failed: %v", err)
+	}
+	if cleared.ExpiresAt != nil || cleared.TTLSeconds != 0 {
+		t.Errorf("expected nil ExpiresAt and 0 TTLSeconds, got exp=%v ttl=%d", cleared.ExpiresAt, cleared.TTLSeconds)
+	}
 }

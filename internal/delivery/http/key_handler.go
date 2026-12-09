@@ -110,7 +110,7 @@ func RegisterKeyHandlers(api huma.API, u *usecase.KeyUsecase) {
 	}, func(ctx context.Context, input *CreateKeyRequest) (*CreateKeyResponse, error) {
 		out, err := u.CreateKey(ctx, input.Body)
 		if err != nil {
-			if errors.Is(err, entity.ErrServiceIDRequired) || errors.Is(err, entity.ErrTenantOrServiceRequired) {
+			if errors.Is(err, entity.ErrServiceIDRequired) || errors.Is(err, entity.ErrTenantOrServiceRequired) || errors.Is(err, entity.ErrInvalidExpiresIn) {
 				log.Printf("[ERROR] 無効な入力パラメータ: %v", err)
 				return nil, huma.Error400BadRequest("無効な入力パラメータ")
 			}
@@ -197,6 +197,9 @@ func RegisterKeyHandlers(api huma.API, u *usecase.KeyUsecase) {
 	}, func(ctx context.Context, input *UpdateKeyRequest) (*GetKeyResponse, error) {
 		key, err := u.UpdateKey(ctx, input.KeyID, input.Body)
 		if err != nil {
+			if errors.Is(err, entity.ErrInvalidExpiresIn) {
+				return nil, huma.Error400BadRequest(err.Error())
+			}
 			log.Printf("[ERROR] %s: %v", "設定更新失敗", err)
 			return nil, huma.Error500InternalServerError("設定更新失敗")
 		}
@@ -251,6 +254,9 @@ func RegisterKeyHandlers(api huma.API, u *usecase.KeyUsecase) {
 	}, func(ctx context.Context, input *RotateKeyRequest) (*RotateKeyResponse, error) {
 		out, err := u.RotateKey(ctx, input.KeyID, input.Body)
 		if err != nil {
+			if errors.Is(err, entity.ErrInvalidExpiresIn) {
+				return nil, huma.Error400BadRequest(err.Error())
+			}
 			log.Printf("[ERROR] %s: %v", "ローテーション失敗", err)
 			return nil, huma.Error500InternalServerError("ローテーション失敗")
 		}
@@ -309,6 +315,8 @@ func RegisterKeyHandlers(api huma.API, u *usecase.KeyUsecase) {
 			case errors.Is(err, entity.ErrKeyNotActiveForRotation):
 				return nil, huma.Error409Conflict(err.Error())
 			case errors.Is(err, entity.ErrInvalidGracePeriod):
+				return nil, huma.Error400BadRequest(err.Error())
+			case errors.Is(err, entity.ErrInvalidExpiresIn):
 				return nil, huma.Error400BadRequest(err.Error())
 			default:
 				log.Printf("[ERROR] セルフ・ローテーション失敗: %v", err)

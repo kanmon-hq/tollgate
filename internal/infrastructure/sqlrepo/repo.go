@@ -23,7 +23,7 @@ var _ repository.KeyRepository = (*SQLRepository)(nil)
 const selectFields = `
     pk, key_id, key_prefix, name, tenant_id, service_id, scopes,
     status, is_active, allow_self_rotate, rate_limit_rpm, monthly_quota,
-    current_month, current_month_usage, expires_at, rotation_meta,
+    current_month, current_month_usage, expires_at, ttl_seconds, rotation_meta,
     last_used_at, created_at, updated_at`
 
 // ─── 書き込みヘルパー ─────────────────────────────────────────────────────────
@@ -77,7 +77,7 @@ func scanKey(row scanner) (*entity.APIKey, error) {
 		scopesJSON, status                               string
 		isActiveInt, allowSelfRotateInt                  int64
 		rateLimitRPM                                     int
-		monthlyQuota, currentMonthUsage                  int64
+		monthlyQuota, currentMonthUsage, ttlSeconds      int64
 		currentMonth                                     string
 		expiresAt                                        sql.NullInt64
 		rotationMetaJSON                                 sql.NullString
@@ -89,7 +89,7 @@ func scanKey(row scanner) (*entity.APIKey, error) {
 		&pk, &keyID, &keyPrefix, &name, &tenantID, &serviceID,
 		&scopesJSON, &status, &isActiveInt, &allowSelfRotateInt, &rateLimitRPM,
 		&monthlyQuota, &currentMonth, &currentMonthUsage,
-		&expiresAt, &rotationMetaJSON, &lastUsedAt,
+		&expiresAt, &ttlSeconds, &rotationMetaJSON, &lastUsedAt,
 		&createdAt, &updatedAt,
 	); err != nil {
 		return nil, err
@@ -109,6 +109,7 @@ func scanKey(row scanner) (*entity.APIKey, error) {
 		MonthlyQuota:      monthlyQuota,
 		CurrentMonthUsage: currentMonthUsage,
 		CurrentMonth:      currentMonth,
+		TTLSeconds:        ttlSeconds,
 		CreatedAt:         createdAt,
 		UpdatedAt:         updatedAt,
 	}
@@ -144,9 +145,9 @@ func (r *SQLRepository) PutKey(ctx context.Context, key *entity.APIKey) error {
 		INSERT INTO api_keys (
 			pk, key_id, key_prefix, name, tenant_id, service_id, scopes,
 			status, is_active, allow_self_rotate, rate_limit_rpm, monthly_quota,
-			current_month, current_month_usage, expires_at, rotation_meta,
+			current_month, current_month_usage, expires_at, ttl_seconds, rotation_meta,
 			last_used_at, created_at, updated_at
-		) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+		) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(pk) DO UPDATE SET
 			key_id=excluded.key_id, key_prefix=excluded.key_prefix, name=excluded.name,
 			tenant_id=excluded.tenant_id, service_id=excluded.service_id, scopes=excluded.scopes,
@@ -154,6 +155,7 @@ func (r *SQLRepository) PutKey(ctx context.Context, key *entity.APIKey) error {
 			rate_limit_rpm=excluded.rate_limit_rpm,
 			monthly_quota=excluded.monthly_quota, current_month=excluded.current_month,
 			current_month_usage=excluded.current_month_usage, expires_at=excluded.expires_at,
+			ttl_seconds=excluded.ttl_seconds,
 			rotation_meta=excluded.rotation_meta, last_used_at=excluded.last_used_at,
 			created_at=excluded.created_at, updated_at=excluded.updated_at`
 
@@ -161,7 +163,7 @@ func (r *SQLRepository) PutKey(ctx context.Context, key *entity.APIKey) error {
 		key.PK, key.KeyID, key.KeyPrefix, key.Name, key.TenantID, key.ServiceID,
 		marshalScopes(key.Scopes), string(key.Status), boolToInt(key.IsActive), boolToInt(key.AllowSelfRotate), key.RateLimitRPM,
 		key.MonthlyQuota, key.CurrentMonth, key.CurrentMonthUsage,
-		marshalExpiresAt(key.ExpiresAt), marshalRotationMeta(key.Rotation),
+		marshalExpiresAt(key.ExpiresAt), key.TTLSeconds, marshalRotationMeta(key.Rotation),
 		marshalLastUsedAt(key.LastUsedAt), key.CreatedAt, key.UpdatedAt,
 	)
 	if err != nil {
@@ -309,6 +311,22 @@ func (r *SQLRepository) UpdateKeySettings(ctx context.Context, keyHash string, i
 		sets = append(sets, "allow_self_rotate = ?")
 		args = append(args, boolToInt(*input.AllowSelfRotate))
 	}
+	if input.ExpiresAt != nil {
+		sets = append(sets, "expires_at = ?")
+		if *input.ExpiresAt > 0 {
+			args = append(args, *input.ExpiresAt)
+		} else {
+			args = append(args, sql.NullInt64{})
+		}
+	}
+	if input.TTLSeconds != nil {
+		ttl := *input.TTLSeconds
+		if ttl < 0 {
+			ttl = 0
+		}
+		sets = append(sets, "ttl_seconds = ?")
+		args = append(args, ttl)
+	}
 	args = append(args, pk)
 
 	q := fmt.Sprintf("UPDATE api_keys SET %s WHERE pk = ?", strings.Join(sets, ", "))
@@ -359,24 +377,29 @@ func (r *SQLRepository) RotateKey(ctx context.Context, params entity.RotateKeyPa
 	newKey.IsActive = true
 	newKey.Rotation = nil
 	newKey.UpdatedAt = nowStr
+	if params.UpdateExpires {
+		newKey.ExpiresAt = params.NewExpiresAt
+		newKey.TTLSeconds = params.NewTTLSeconds
+	}
 
 	insertQ := `
 		INSERT INTO api_keys (
 			pk, key_id, key_prefix, name, tenant_id, service_id, scopes,
 			status, is_active, allow_self_rotate, rate_limit_rpm, monthly_quota,
-			current_month, current_month_usage, expires_at, rotation_meta,
+			current_month, current_month_usage, expires_at, ttl_seconds, rotation_meta,
 			last_used_at, created_at, updated_at
-		) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+		) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(pk) DO UPDATE SET
 			key_id=excluded.key_id, key_prefix=excluded.key_prefix, name=excluded.name,
 			status=excluded.status, is_active=excluded.is_active, allow_self_rotate=excluded.allow_self_rotate,
+			expires_at=excluded.expires_at, ttl_seconds=excluded.ttl_seconds,
 			updated_at=excluded.updated_at`
 
 	if _, err := tx.ExecContext(ctx, insertQ,
 		newKey.PK, newKey.KeyID, newKey.KeyPrefix, newKey.Name, newKey.TenantID, newKey.ServiceID,
 		marshalScopes(newKey.Scopes), string(newKey.Status), boolToInt(newKey.IsActive), boolToInt(newKey.AllowSelfRotate), newKey.RateLimitRPM,
 		newKey.MonthlyQuota, newKey.CurrentMonth, newKey.CurrentMonthUsage,
-		marshalExpiresAt(newKey.ExpiresAt), marshalRotationMeta(newKey.Rotation),
+		marshalExpiresAt(newKey.ExpiresAt), newKey.TTLSeconds, marshalRotationMeta(newKey.Rotation),
 		marshalLastUsedAt(newKey.LastUsedAt), newKey.CreatedAt, newKey.UpdatedAt,
 	); err != nil {
 		return nil, fmt.Errorf("sqlrepo RotateKey insert new: %w", err)
@@ -544,6 +567,7 @@ CREATE TABLE IF NOT EXISTS api_keys (
     current_month       TEXT NOT NULL DEFAULT '',
     current_month_usage BIGINT NOT NULL DEFAULT 0,
     expires_at          BIGINT,
+    ttl_seconds         BIGINT NOT NULL DEFAULT 0,
     rotation_meta       TEXT,
     last_used_at        TEXT,
     created_at          TEXT NOT NULL DEFAULT '',
@@ -560,6 +584,9 @@ func AutoMigrate(ctx context.Context, db *sql.DB) error {
 	}
 	if err := ensureColumnExists(ctx, db, "api_keys", "allow_self_rotate", "INTEGER NOT NULL DEFAULT 0"); err != nil {
 		return fmt.Errorf("sqlrepo AutoMigrate allow_self_rotate: %w", err)
+	}
+	if err := ensureColumnExists(ctx, db, "api_keys", "ttl_seconds", "BIGINT NOT NULL DEFAULT 0"); err != nil {
+		return fmt.Errorf("sqlrepo AutoMigrate ttl_seconds: %w", err)
 	}
 	return nil
 }

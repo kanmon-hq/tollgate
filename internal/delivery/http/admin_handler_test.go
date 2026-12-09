@@ -92,6 +92,21 @@ func (m *fullMockKeyRepo) UpdateKeySettings(ctx context.Context, keyHash string,
 	if input.AllowSelfRotate != nil {
 		k.AllowSelfRotate = *input.AllowSelfRotate
 	}
+	if input.ExpiresAt != nil {
+		if *input.ExpiresAt > 0 {
+			exp := *input.ExpiresAt
+			k.ExpiresAt = &exp
+		} else {
+			k.ExpiresAt = nil
+		}
+	}
+	if input.TTLSeconds != nil {
+		if *input.TTLSeconds > 0 {
+			k.TTLSeconds = *input.TTLSeconds
+		} else {
+			k.TTLSeconds = 0
+		}
+	}
 	return k, nil
 }
 
@@ -110,6 +125,10 @@ func (m *fullMockKeyRepo) RotateKey(ctx context.Context, params entity.RotateKey
 	newK.KeyPrefix = params.NewKeyPrefix
 	newK.Status = entity.StatusActive
 	newK.Rotation = nil
+	if params.UpdateExpires {
+		newK.ExpiresAt = params.NewExpiresAt
+		newK.TTLSeconds = params.NewTTLSeconds
+	}
 	m.keysByHash[params.NewKeyHash] = &newK
 	return &newK, nil
 }
