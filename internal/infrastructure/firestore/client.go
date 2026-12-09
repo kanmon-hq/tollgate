@@ -30,6 +30,7 @@ type firestoreKeyDoc struct {
 	CurrentMonth      string               `firestore:"current_month"`
 	Status            string               `firestore:"status"`
 	IsActive          bool                 `firestore:"is_active"`
+	AllowSelfRotate   bool                 `firestore:"allow_self_rotate,omitempty"`
 	LastUsedAt        *time.Time           `firestore:"last_used_at,omitempty"`
 	Rotation          *entity.RotationMeta `firestore:"rotation_meta,omitempty"`
 	ExpiresAt         *int64               `firestore:"expires_at,omitempty"`
@@ -56,6 +57,7 @@ func toDoc(k *entity.APIKey) *firestoreKeyDoc {
 		CurrentMonth:      k.CurrentMonth,
 		Status:            string(k.Status),
 		IsActive:          k.IsActive,
+		AllowSelfRotate:   k.AllowSelfRotate,
 		LastUsedAt:        k.LastUsedAt,
 		Rotation:          k.Rotation,
 		ExpiresAt:         k.ExpiresAt,
@@ -83,6 +85,7 @@ func fromDoc(doc *firestoreKeyDoc) *entity.APIKey {
 		CurrentMonth:      doc.CurrentMonth,
 		Status:            entity.KeyStatus(doc.Status),
 		IsActive:          doc.IsActive,
+		AllowSelfRotate:   doc.AllowSelfRotate,
 		LastUsedAt:        doc.LastUsedAt,
 		Rotation:          doc.Rotation,
 		ExpiresAt:         doc.ExpiresAt,
@@ -269,6 +272,9 @@ func (r *FirestoreRepository) UpdateKeySettings(ctx context.Context, keyHash str
 	}
 	if input.MonthlyQuota != nil {
 		updates = append(updates, firestore.Update{Path: "monthly_quota", Value: *input.MonthlyQuota})
+	}
+	if input.AllowSelfRotate != nil {
+		updates = append(updates, firestore.Update{Path: "allow_self_rotate", Value: *input.AllowSelfRotate})
 	}
 
 	_, err := r.client.Collection(r.collection).Doc(keyHash).Update(ctx, updates)

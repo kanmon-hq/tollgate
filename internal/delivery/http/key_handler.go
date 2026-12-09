@@ -3,12 +3,13 @@ package http
 import (
 	"context"
 	"errors"
+	"log"
 	"net/http"
+	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/kanmon-hq/tollgate/internal/domain/entity"
 	"github.com/kanmon-hq/tollgate/internal/usecase"
-	"log"
 )
 
 type CreateKeyRequest struct {
@@ -62,6 +63,30 @@ type RotateKeyRequest struct {
 
 type RotateKeyResponse struct {
 	Body entity.RotateKeyOutput
+}
+
+type SelfKeyAuthRequest struct {
+	Authorization string `header:"Authorization" doc:"現行 API キー (Bearer tlge-live-...)"`
+}
+
+type SelfRotateKeyRequest struct {
+	Authorization string `header:"Authorization" doc:"現行 API キー (Bearer tlge-live-...)"`
+	Body          entity.SelfRotateKeyInput
+}
+
+type SelfRevokeKeyResponse struct {
+	Body entity.SelfRevokeKeyOutput
+}
+
+func parseBearerToken(authHeader string) (string, bool) {
+	if !strings.HasPrefix(authHeader, "Bearer ") {
+		return "", false
+	}
+	token := strings.TrimSpace(strings.TrimPrefix(authHeader, "Bearer "))
+	if token == "" {
+		return "", false
+	}
+	return token, true
 }
 
 type DeleteKeyResponse struct {
@@ -230,6 +255,97 @@ func RegisterKeyHandlers(api huma.API, u *usecase.KeyUsecase) {
 			return nil, huma.Error500InternalServerError("ローテーション失敗")
 		}
 		return &RotateKeyResponse{Body: *out}, nil
+	})
+
+	// 7.4. GET /v1/keys/self
+	selfSec := []map[string][]string{{"apiKeyBearerAuth": {}}}
+	huma.Register(api, huma.Operation{
+		OperationID: "getSelfApiKey",
+		Method:      http.MethodGet,
+		Path:        "/v1/keys/self",
+		Summary:     "自身の API キー情報取得",
+		Description: "現在提示している API キー自身のメタデータ（ステータス、有効期限、スコープ、利用量等）を取得します。",
+		Tags:        []string{"Keys (Self-Service)"},
+		Security:    selfSec,
+	}, func(ctx context.Context, input *SelfKeyAuthRequest) (*GetKeyResponse, error) {
+		rawKey, ok := parseBearerToken(input.Authorization)
+		if !ok {
+			return nil, huma.Error401Unauthorized("missing or invalid Authorization Bearer token")
+		}
+
+		key, err := u.GetSelfKey(ctx, rawKey)
+		if err != nil {
+			if errors.Is(err, entity.ErrInvalidAPIKey) {
+				return nil, huma.Error401Unauthorized(err.Error())
+			}
+			log.Printf("[ERROR] 自己キー情報取得失敗: %v", err)
+			return nil, huma.Error500InternalServerError("自己キー情報取得失敗")
+		}
+		return &GetKeyResponse{Body: *key}, nil
+	})
+
+	// 7.5. POST /v1/keys/self/rotate
+	huma.Register(api, huma.Operation{
+		OperationID: "selfRotateApiKey",
+		Method:      http.MethodPost,
+		Path:        "/v1/keys/self/rotate",
+		Summary:     "API キー自身のセルフ・ローテーション",
+		Description: "allow_self_rotate が有効な現行 (active) API キーを用いて、新キーを発行し旧キーを猶予期間付きで移行します。",
+		Tags:        []string{"Keys (Self-Service)"},
+		Security:    selfSec,
+	}, func(ctx context.Context, input *SelfRotateKeyRequest) (*RotateKeyResponse, error) {
+		rawKey, ok := parseBearerToken(input.Authorization)
+		if !ok {
+			return nil, huma.Error401Unauthorized("missing or invalid Authorization Bearer token")
+		}
+
+		out, err := u.SelfRotateKey(ctx, rawKey, input.Body)
+		if err != nil {
+			switch {
+			case errors.Is(err, entity.ErrInvalidAPIKey):
+				return nil, huma.Error401Unauthorized(err.Error())
+			case errors.Is(err, entity.ErrSelfRotateNotAllowed):
+				return nil, huma.Error403Forbidden(err.Error())
+			case errors.Is(err, entity.ErrKeyNotActiveForRotation):
+				return nil, huma.Error409Conflict(err.Error())
+			case errors.Is(err, entity.ErrInvalidGracePeriod):
+				return nil, huma.Error400BadRequest(err.Error())
+			default:
+				log.Printf("[ERROR] セルフ・ローテーション失敗: %v", err)
+				return nil, huma.Error500InternalServerError("セルフ・ローテーション失敗")
+			}
+		}
+		return &RotateKeyResponse{Body: *out}, nil
+	})
+
+	// 7.6. POST /v1/keys/self/revoke
+	huma.Register(api, huma.Operation{
+		OperationID: "selfRevokeApiKey",
+		Method:      http.MethodPost,
+		Path:        "/v1/keys/self/revoke",
+		Summary:     "API キー自身の即時失効",
+		Description: "ローテーション移行中の旧キー (rotating) を、猶予期間満了前に自身のリクエストで即座に失効 (revoked) させます。",
+		Tags:        []string{"Keys (Self-Service)"},
+		Security:    selfSec,
+	}, func(ctx context.Context, input *SelfKeyAuthRequest) (*SelfRevokeKeyResponse, error) {
+		rawKey, ok := parseBearerToken(input.Authorization)
+		if !ok {
+			return nil, huma.Error401Unauthorized("missing or invalid Authorization Bearer token")
+		}
+
+		out, err := u.SelfRevokeKey(ctx, rawKey)
+		if err != nil {
+			switch {
+			case errors.Is(err, entity.ErrInvalidAPIKey):
+				return nil, huma.Error401Unauthorized(err.Error())
+			case errors.Is(err, entity.ErrSelfRevokeNotAllowed):
+				return nil, huma.Error403Forbidden(err.Error())
+			default:
+				log.Printf("[ERROR] 自己キー失効失敗: %v", err)
+				return nil, huma.Error500InternalServerError("自己キー失効失敗")
+			}
+		}
+		return &SelfRevokeKeyResponse{Body: *out}, nil
 	})
 
 	// 8. DELETE /v1/admin/keys/{key_id}

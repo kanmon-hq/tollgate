@@ -8,8 +8,10 @@ This document establishes operational procedures for rotating Tollgate administr
 
 ## 1. Overview & Rotation Principle
 
-Tollgate uses `ADMIN_API_KEY` to authenticate administrative and configuration operations (`/v1/admin/*`). To prevent service interruption during rotation:
+Tollgate uses `ADMIN_API_KEY` to authenticate administrative and configuration operations (`/v1/admin/*`). To prevent service interruption during rotation:  
+
 - AWS Secrets Manager version staging labels (`AWSCURRENT` and `AWSPREVIOUS`) are leveraged.
+- During rotation, Tollgate accepts both old and new secrets simultaneously via `ADMIN_API_KEY` + `ADMIN_API_KEY_PREVIOUS` (or comma-separated values in `ADMIN_API_KEY`).
 - Rolling deployments across ECS task instances allow callers and receivers to switch keys smoothly without dropping requests.
 
 ---
@@ -49,10 +51,23 @@ aws secretsmanager put-secret-value \
   --version-stages "AWSCURRENT"
 ```
 
-### Step 2: Update Calling Backend Services
-Update any internal services that call Tollgate's `/v1/admin/*` APIs (e.g., tenant provisioning service, billing admin) with the new credentials.
+### Step 2: Configure Tollgate to Accept Both New and Old Keys (Dual-Key Mode)  
 
-### Step 3: Force Rolling Deployment in ECS Fargate
+To avoid rejecting in-flight requests during caller deployment, configure Tollgate to accept both versions temporarily:  
+
+- `ADMIN_API_KEY`: `AWSCURRENT` (new secret)
+- `ADMIN_API_KEY_PREVIOUS`: `AWSPREVIOUS` (old secret)
+  *(Alternatively, pass comma-separated values directly in `ADMIN_API_KEY`.)*
+
+Trigger a rolling update on Tollgate (`aws ecs update-service --force-new-deployment`) and verify both keys authenticate against `GET /v1/admin/keys`.
+
+### Step 3: Update Calling Backend Services  
+
+Update any internal services that call Tollgate's `/v1/admin/*` APIs (e.g., tenant provisioning service, billing admin) to send the new `AWSCURRENT` secret, and roll out those services.
+
+### Step 4: Remove the Previous Secret and Verify  
+
+Once all callers use the new secret, unset or remove `ADMIN_API_KEY_PREVIOUS` from the Tollgate task definition and trigger a rolling deployment:
 
 ```bash
 aws ecs update-service \
@@ -61,9 +76,10 @@ aws ecs update-service \
   --force-new-deployment
 ```
 
-ECS launches replacement tasks pulling the updated `ADMIN_API_KEY` from Secrets Manager. ALB target groups execute health checks (`/readyz`) before directing production traffic to the new instances.
+ECS launches replacement tasks accepting only the updated `ADMIN_API_KEY`. ALB target groups execute health checks (`/readyz`) before directing production traffic to the new instances.
 
-### Step 4: Verification
+### Step 5: Verification  
+
 Confirm management API responses with the new credential:
 
 ```bash

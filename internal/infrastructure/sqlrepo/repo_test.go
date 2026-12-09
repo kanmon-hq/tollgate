@@ -2,11 +2,14 @@ package sqlrepo_test
 
 import (
 	"context"
+	"database/sql"
+	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/kanmon-hq/tollgate/internal/domain/entity"
 	"github.com/kanmon-hq/tollgate/internal/infrastructure/sqlrepo"
+	_ "modernc.org/sqlite"
 )
 
 func setupTestSQLite(t *testing.T) *sqlrepo.SQLRepository {
@@ -228,5 +231,104 @@ func TestSQLRepository_CRUD(t *testing.T) {
 	})
 	if err != nil || updatedSettings.MonthlyQuota != 9999 || len(updatedSettings.Scopes) != 1 {
 		t.Errorf("UpdateKeySettings partial update failed: %+v", updatedSettings)
+	}
+}
+
+func TestSQLRepository_AllowSelfRotateAndAutoMigrateCompatibility(t *testing.T) {
+	ctx := context.Background()
+	repo := setupTestSQLite(t)
+
+	nowStr := time.Now().UTC().Format(time.RFC3339)
+	key := &entity.APIKey{
+		PK:              "KEY#selfrot1",
+		KeyID:           "key_self_1",
+		KeyPrefix:       "tlge-live-s1",
+		Name:            "Self Rot Key",
+		ServiceID:       "svc_self",
+		Scopes:          []string{"llm:*"},
+		Status:          entity.StatusActive,
+		IsActive:        true,
+		AllowSelfRotate: true,
+		CreatedAt:       nowStr,
+		UpdatedAt:       nowStr,
+	}
+	if err := repo.PutKey(ctx, key); err != nil {
+		t.Fatalf("PutKey failed: %v", err)
+	}
+
+	got, err := repo.GetKeyByHash(ctx, "selfrot1")
+	if err != nil || got == nil || !got.AllowSelfRotate {
+		t.Fatalf("expected AllowSelfRotate=true, got %+v, err=%v", got, err)
+	}
+
+	rotated, err := repo.RotateKey(ctx, entity.RotateKeyParams{
+		OldKeyHash:           "selfrot1",
+		NewKeyHash:           "selfrot2",
+		NewKeyPrefix:         "tlge-live-s2",
+		GracePeriodExpiresAt: time.Now().Add(24 * time.Hour),
+	})
+	if err != nil {
+		t.Fatalf("RotateKey failed: %v", err)
+	}
+	if !rotated.AllowSelfRotate {
+		t.Errorf("expected rotated key to inherit AllowSelfRotate=true")
+	}
+
+	disable := false
+	updated, err := repo.UpdateKeySettings(ctx, "selfrot2", entity.UpdateKeyInput{
+		AllowSelfRotate: &disable,
+	})
+	if err != nil || updated.AllowSelfRotate {
+		t.Errorf("expected AllowSelfRotate=false after UpdateKeySettings, got %+v, err=%v", updated, err)
+	}
+
+	// 既存テーブル（allow_self_rotate カラムなし）に対する AutoMigrate 互換検証
+	dbPath := filepath.Join(t.TempDir(), "legacy.db")
+	rawDB, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatalf("open legacy db failed: %v", err)
+	}
+	_, err = rawDB.ExecContext(ctx, `
+		CREATE TABLE api_keys (
+			pk TEXT PRIMARY KEY,
+			key_id TEXT NOT NULL,
+			key_prefix TEXT NOT NULL DEFAULT '',
+			name TEXT NOT NULL DEFAULT '',
+			tenant_id TEXT NOT NULL DEFAULT '',
+			service_id TEXT NOT NULL DEFAULT '',
+			scopes TEXT NOT NULL DEFAULT '[]',
+			status TEXT NOT NULL DEFAULT 'active',
+			is_active INTEGER NOT NULL DEFAULT 1,
+			rate_limit_rpm INTEGER NOT NULL DEFAULT 0,
+			monthly_quota BIGINT NOT NULL DEFAULT 0,
+			current_month TEXT NOT NULL DEFAULT '',
+			current_month_usage BIGINT NOT NULL DEFAULT 0,
+			expires_at BIGINT,
+			rotation_meta TEXT,
+			last_used_at TEXT,
+			created_at TEXT NOT NULL DEFAULT '',
+			updated_at TEXT NOT NULL DEFAULT ''
+		);
+		INSERT INTO api_keys (pk, key_id, service_id) VALUES ('KEY#legacy', 'kid-legacy', 'svc-legacy');
+	`)
+	if err != nil {
+		_ = rawDB.Close()
+		t.Fatalf("init legacy table failed: %v", err)
+	}
+	_ = rawDB.Close()
+
+	migratedRepo, err := sqlrepo.NewSQLiteRepository(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("NewSQLiteRepository migration failed: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = migratedRepo.Close()
+	})
+	legacyGot, err := migratedRepo.GetKeyByHash(ctx, "legacy")
+	if err != nil || legacyGot == nil {
+		t.Fatalf("GetKeyByHash on migrated legacy row failed: %v", err)
+	}
+	if legacyGot.AllowSelfRotate {
+		t.Errorf("expected legacy row AllowSelfRotate to default false")
 	}
 }

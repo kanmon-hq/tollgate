@@ -14,10 +14,10 @@ import (
 
 func TestScopeHandler_ListScopes(t *testing.T) {
 	repo := newFullMockKeyRepo()
-	keyUsecase := usecase.NewKeyUsecase(repo)
+	keyUsecase := usecase.NewKeyUsecase(repo, testHashSecret)
 	inMemLimiter := ratelimit.NewInMemoryRateLimiter(time.Minute)
 	defer inMemLimiter.Stop()
-	verifyUsecase := usecase.NewVerifyUsecase(repo, inMemLimiter)
+	verifyUsecase := usecase.NewVerifyUsecase(repo, inMemLimiter, testHashSecret)
 
 	adminKey := "test-secret-123"
 	cfg := &config.Config{

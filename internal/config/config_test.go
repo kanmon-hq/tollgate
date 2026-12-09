@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 )
@@ -18,6 +19,9 @@ func clearConfigEnvs(t *testing.T) {
 		"AWS_REGION",
 		"DYNAMODB_TABLE_NAME",
 		"ADMIN_API_KEY",
+		"ADMIN_API_KEY_PREVIOUS",
+		"API_KEY_HASH_SECRET",
+		"CORS_ALLOWED_ORIGINS",
 		"OPENAPI_PATH",
 		"DOCS_PATH",
 		"KEY_CACHE_TTL",
@@ -40,6 +44,7 @@ func clearConfigEnvs(t *testing.T) {
 		"ROUTES_CONFIG_FILE",
 		"PROXY_ROUTES",
 		"FORWARD_TARGET_URL",
+		"REQUIRE_TENANT_ID",
 	} {
 		t.Setenv(k, "")
 	}
@@ -67,6 +72,7 @@ func TestNormalizePath(t *testing.T) {
 
 func TestLoad_DefaultAndPath(t *testing.T) {
 	clearConfigEnvs(t)
+	t.Setenv("API_KEY_HASH_SECRET", "test-hash-secret")
 	t.Setenv("OPENAPI_PATH", "/openapi.json")
 	t.Setenv("DOCS_PATH", "docs")
 
@@ -85,6 +91,7 @@ func TestLoad_DefaultAndPath(t *testing.T) {
 
 func TestLoad_CustomConfigurations(t *testing.T) {
 	clearConfigEnvs(t)
+	t.Setenv("API_KEY_HASH_SECRET", "test-hash-secret")
 	t.Setenv("PORT", "9000")
 	t.Setenv("STORAGE_BACKEND", "cosmosdb")
 	t.Setenv("COSMOSDB_ENDPOINT", "https://test.documents.azure.com:443/")
@@ -128,6 +135,7 @@ func TestLoad_CustomConfigurations(t *testing.T) {
 
 func TestLoad_FirestoreAndRoutesFile(t *testing.T) {
 	clearConfigEnvs(t)
+	t.Setenv("API_KEY_HASH_SECRET", "test-hash-secret")
 	tmpDir := t.TempDir()
 	routeFile := filepath.Join(tmpDir, "routes.json")
 	_ = os.WriteFile(routeFile, []byte(`[{"prefix":"/file-route","target":"http://file-svc:80"}]`), 0644)
@@ -159,6 +167,7 @@ func TestLoad_FirestoreAndRoutesFile(t *testing.T) {
 
 func TestLoad_DynamoDBTableNameAndValkeyURL(t *testing.T) {
 	clearConfigEnvs(t)
+	t.Setenv("API_KEY_HASH_SECRET", "test-hash-secret")
 	t.Setenv("DYNAMODB_TABLE_NAME", "CustomKeysTable")
 	t.Setenv("VALKEY_URL", "redis://:secretpass@127.0.0.1:6390/3")
 
@@ -183,6 +192,7 @@ func TestLoad_DynamoDBTableNameAndValkeyURL(t *testing.T) {
 
 func TestLoad_DynamoDBEndpointPriorityAndTLSServerName(t *testing.T) {
 	clearConfigEnvs(t)
+	t.Setenv("API_KEY_HASH_SECRET", "test-hash-secret")
 	t.Run("AWS_ENDPOINT_URL fallback", func(t *testing.T) {
 		t.Setenv("DYNAMODB_ENDPOINT", "")
 		t.Setenv("AWS_ENDPOINT_URL_DYNAMODB", "")
@@ -226,6 +236,171 @@ func TestLoad_DynamoDBEndpointPriorityAndTLSServerName(t *testing.T) {
 		}
 		if cfg.DynamoDBEndpoint != "http://dynamodb:8000" {
 			t.Errorf("expected DynamoDBEndpoint=http://dynamodb:8000, got %s", cfg.DynamoDBEndpoint)
+		}
+	})
+}
+
+func TestLoad_MissingAPIKeyHashSecret(t *testing.T) {
+	t.Run("unset", func(t *testing.T) {
+		clearConfigEnvs(t)
+		if _, err := Load(); err == nil {
+			t.Fatalf("expected error when API_KEY_HASH_SECRET is unset")
+		}
+	})
+
+	t.Run("whitespace only", func(t *testing.T) {
+		clearConfigEnvs(t)
+		t.Setenv("API_KEY_HASH_SECRET", "   ")
+		if _, err := Load(); err == nil {
+			t.Fatalf("expected error when API_KEY_HASH_SECRET is whitespace only")
+		}
+	})
+}
+
+func TestLoad_CORSAllowedOrigins(t *testing.T) {
+	t.Run("unset defaults to empty", func(t *testing.T) {
+		clearConfigEnvs(t)
+		t.Setenv("API_KEY_HASH_SECRET", "test-hash-secret")
+		cfg, err := Load()
+		if err != nil {
+			t.Fatalf("Load() error: %v", err)
+		}
+		if len(cfg.CORSAllowedOrigins) != 0 {
+			t.Errorf("expected empty CORSAllowedOrigins, got %v", cfg.CORSAllowedOrigins)
+		}
+	})
+
+	t.Run("multiple origins trimmed and deduplicated", func(t *testing.T) {
+		clearConfigEnvs(t)
+		t.Setenv("API_KEY_HASH_SECRET", "test-hash-secret")
+		t.Setenv("CORS_ALLOWED_ORIGINS", " http://localhost:5173/ , , https://admin.example.com///, http://localhost:5173 ")
+		cfg, err := Load()
+		if err != nil {
+			t.Fatalf("Load() error: %v", err)
+		}
+		if len(cfg.CORSAllowedOrigins) != 2 ||
+			cfg.CORSAllowedOrigins[0] != "http://localhost:5173" ||
+			cfg.CORSAllowedOrigins[1] != "https://admin.example.com" {
+			t.Errorf("unexpected CORSAllowedOrigins: %v", cfg.CORSAllowedOrigins)
+		}
+	})
+
+	t.Run("wildcard origin", func(t *testing.T) {
+		clearConfigEnvs(t)
+		t.Setenv("API_KEY_HASH_SECRET", "test-hash-secret")
+		t.Setenv("CORS_ALLOWED_ORIGINS", "*")
+		cfg, err := Load()
+		if err != nil {
+			t.Fatalf("Load() error: %v", err)
+		}
+		if len(cfg.CORSAllowedOrigins) != 1 || cfg.CORSAllowedOrigins[0] != "*" {
+			t.Errorf("expected [*], got %v", cfg.CORSAllowedOrigins)
+		}
+	})
+}
+
+func TestLoad_AdminAPIKeys(t *testing.T) {
+	t.Run("unset returns empty", func(t *testing.T) {
+		clearConfigEnvs(t)
+		t.Setenv("API_KEY_HASH_SECRET", "test-hash-secret")
+		cfg, err := Load()
+		if err != nil {
+			t.Fatalf("Load() error: %v", err)
+		}
+		if len(cfg.ValidAdminAPIKeys()) != 0 {
+			t.Errorf("expected empty ValidAdminAPIKeys, got %v", cfg.ValidAdminAPIKeys())
+		}
+	})
+
+	t.Run("primary and previous keys combined", func(t *testing.T) {
+		clearConfigEnvs(t)
+		t.Setenv("API_KEY_HASH_SECRET", "test-hash-secret")
+		t.Setenv("ADMIN_API_KEY", "new-admin-key")
+		t.Setenv("ADMIN_API_KEY_PREVIOUS", "old-admin-key")
+		cfg, err := Load()
+		if err != nil {
+			t.Fatalf("Load() error: %v", err)
+		}
+		want := []string{"new-admin-key", "old-admin-key"}
+		if got := cfg.ValidAdminAPIKeys(); !slices.Equal(got, want) {
+			t.Errorf("ValidAdminAPIKeys() = %v, want %v", got, want)
+		}
+	})
+
+	t.Run("comma-separated keys trimmed and deduplicated", func(t *testing.T) {
+		clearConfigEnvs(t)
+		t.Setenv("API_KEY_HASH_SECRET", "test-hash-secret")
+		t.Setenv("ADMIN_API_KEY", " key-1 , , key-2 , key-1 ")
+		t.Setenv("ADMIN_API_KEY_PREVIOUS", " key-2 , key-3 ")
+		cfg, err := Load()
+		if err != nil {
+			t.Fatalf("Load() error: %v", err)
+		}
+		want := []string{"key-1", "key-2", "key-3"}
+		if got := cfg.ValidAdminAPIKeys(); !slices.Equal(got, want) {
+			t.Errorf("ValidAdminAPIKeys() = %v, want %v", got, want)
+		}
+	})
+}
+
+func TestLoad_RequireTenantID(t *testing.T) {
+	t.Run("defaults to true", func(t *testing.T) {
+		clearConfigEnvs(t)
+		t.Setenv("API_KEY_HASH_SECRET", "test-hash-secret")
+		cfg, err := Load()
+		if err != nil {
+			t.Fatalf("Load() error: %v", err)
+		}
+		if !cfg.RequireTenantID {
+			t.Errorf("expected RequireTenantID default true, got false")
+		}
+	})
+
+	t.Run("parses false", func(t *testing.T) {
+		clearConfigEnvs(t)
+		t.Setenv("API_KEY_HASH_SECRET", "test-hash-secret")
+		t.Setenv("REQUIRE_TENANT_ID", "false")
+		cfg, err := Load()
+		if err != nil {
+			t.Fatalf("Load() error: %v", err)
+		}
+		if cfg.RequireTenantID {
+			t.Errorf("expected RequireTenantID=false, got true")
+		}
+	})
+
+	t.Run("invalid value returns error", func(t *testing.T) {
+		clearConfigEnvs(t)
+		t.Setenv("API_KEY_HASH_SECRET", "test-hash-secret")
+		t.Setenv("REQUIRE_TENANT_ID", "not-a-bool")
+		if _, err := Load(); err == nil {
+			t.Fatalf("expected error for invalid REQUIRE_TENANT_ID")
+		}
+	})
+
+	t.Run("per-route require_tenant_id in PROXY_ROUTES", func(t *testing.T) {
+		clearConfigEnvs(t)
+		t.Setenv("API_KEY_HASH_SECRET", "test-hash-secret")
+		t.Setenv("PROXY_ROUTES", `[
+			{"prefix":"/public","target":"http://svc:8000","require_tenant_id":false},
+			{"prefix":"/strict","target":"http://svc:8000","require_tenant_id":true},
+			{"prefix":"/inherit","target":"http://svc:8000"}
+		]`)
+		cfg, err := Load()
+		if err != nil {
+			t.Fatalf("Load() error: %v", err)
+		}
+		if len(cfg.Routes) != 3 {
+			t.Fatalf("expected 3 routes, got %d", len(cfg.Routes))
+		}
+		if cfg.Routes[0].RequireTenantID == nil || *cfg.Routes[0].RequireTenantID {
+			t.Errorf("expected route 0 RequireTenantID=false, got %v", cfg.Routes[0].RequireTenantID)
+		}
+		if cfg.Routes[1].RequireTenantID == nil || !*cfg.Routes[1].RequireTenantID {
+			t.Errorf("expected route 1 RequireTenantID=true, got %v", cfg.Routes[1].RequireTenantID)
+		}
+		if cfg.Routes[2].RequireTenantID != nil {
+			t.Errorf("expected route 2 RequireTenantID=nil, got %v", *cfg.Routes[2].RequireTenantID)
 		}
 	})
 }

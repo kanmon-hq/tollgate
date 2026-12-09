@@ -4,6 +4,7 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -40,6 +41,11 @@ func NewRouter(cfg *config.Config, keyUsecase *usecase.KeyUsecase, verifyUsecase
 		Scheme:      "bearer",
 		Description: "Admin API Key via Authorization: Bearer <ADMIN_API_KEY>",
 	}
+	humaConfig.Components.SecuritySchemes["apiKeyBearerAuth"] = &huma.SecurityScheme{
+		Type:        "http",
+		Scheme:      "bearer",
+		Description: "Client API Key via Authorization: Bearer <API_KEY>",
+	}
 
 
 	api := humago.New(mux, humaConfig)
@@ -48,7 +54,8 @@ func NewRouter(cfg *config.Config, keyUsecase *usecase.KeyUsecase, verifyUsecase
 	api.UseMiddleware(func(ctx huma.Context, next func(huma.Context)) {
 		path := ctx.URL().Path
 		if strings.HasPrefix(path, "/v1/admin/") || path == "/v1/admin" {
-			if cfg.AdminAPIKey == "" {
+			adminKeys := cfg.ValidAdminAPIKeys()
+			if len(adminKeys) == 0 {
 				_ = huma.WriteErr(api, ctx, http.StatusUnauthorized, "ADMIN_API_KEY is not configured on server", nil)
 				return
 			}
@@ -59,16 +66,7 @@ func NewRouter(cfg *config.Config, keyUsecase *usecase.KeyUsecase, verifyUsecase
 				providedKey = strings.TrimPrefix(authHeader, "Bearer ")
 			}
 
-			providedBytes := []byte(providedKey)
-			expectedBytes := []byte(cfg.AdminAPIKey)
-
-			match := 1
-			if len(providedBytes) != len(expectedBytes) {
-				match = 0
-				providedBytes = expectedBytes // dummy comparison to ensure constant time based on expected length
-			}
-
-			if subtle.ConstantTimeCompare(providedBytes, expectedBytes) != 1 || match == 0 {
+			if !matchAnyAdminKey(providedKey, adminKeys) {
 				_ = huma.WriteErr(api, ctx, http.StatusUnauthorized, "invalid or missing admin api key", nil)
 				return
 			}
@@ -99,18 +97,70 @@ func NewRouter(cfg *config.Config, keyUsecase *usecase.KeyUsecase, verifyUsecase
 		mux.Handle("/", proxyHandler)
 	}
 
-	// 5. CORS ミドルウェア (ブラウザからの管理 UI / フロントエンド直接アクセスを許可)
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Access-Control-Allow-Origin", "*")
-		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
-		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Admin-Secret, X-Tenant-ID, X-Service-ID")
-		w.Header().Set("Access-Control-Max-Age", "86400")
+	// 5. CORS ミドルウェア (CORS_ALLOWED_ORIGINS 未指定時は CORS ヘッダーを付与しない)
+	return corsMiddleware(cfg.CORSAllowedOrigins, mux)
+}
 
-		if r.Method == http.MethodOptions {
-			w.WriteHeader(http.StatusNoContent)
+func matchAnyAdminKey(providedKey string, expectedKeys []string) bool {
+	providedBytes := []byte(providedKey)
+	matched := 0
+	for _, expected := range expectedKeys {
+		expectedBytes := []byte(expected)
+		candidate := providedBytes
+		lengthMatch := 1
+		if len(candidate) != len(expectedBytes) {
+			lengthMatch = 0
+			candidate = expectedBytes // dummy comparison to ensure constant time per key
+		}
+		if subtle.ConstantTimeCompare(candidate, expectedBytes) == 1 && lengthMatch == 1 {
+			matched = 1
+		}
+	}
+	return matched == 1
+}
+
+func setCORSHeaders(w http.ResponseWriter, origin string) {
+	w.Header().Set("Access-Control-Allow-Origin", origin)
+	w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
+	w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Admin-Secret, X-Tenant-ID, X-Service-ID")
+	w.Header().Set("Access-Control-Max-Age", "86400")
+}
+
+func corsMiddleware(allowedOrigins []string, next http.Handler) http.Handler {
+	if len(allowedOrigins) == 0 {
+		return next
+	}
+
+	allowAll := slices.Contains(allowedOrigins, "*")
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if allowAll {
+			setCORSHeaders(w, "*")
+			if r.Method == http.MethodOptions {
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
+			next.ServeHTTP(w, r)
 			return
 		}
 
-		mux.ServeHTTP(w, r)
+		w.Header().Add("Vary", "Origin")
+		origin := r.Header.Get("Origin")
+		allowed := origin != "" && slices.Contains(allowedOrigins, origin)
+		isPreflight := r.Method == http.MethodOptions && r.Header.Get("Access-Control-Request-Method") != ""
+
+		if allowed {
+			setCORSHeaders(w, origin)
+			if isPreflight {
+				w.Header().Add("Vary", "Access-Control-Request-Method")
+				w.Header().Add("Vary", "Access-Control-Request-Headers")
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
+		} else if isPreflight {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+
+		next.ServeHTTP(w, r)
 	})
 }

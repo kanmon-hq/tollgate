@@ -34,6 +34,7 @@ type cosmosItem struct {
 	CurrentMonth      string               `json:"current_month"`
 	Status            entity.KeyStatus     `json:"status"`
 	IsActive          bool                 `json:"is_active"`
+	AllowSelfRotate   bool                 `json:"allow_self_rotate,omitempty"`
 	LastUsedAt        *time.Time           `json:"last_used_at,omitempty"`
 	Rotation          *entity.RotationMeta `json:"rotation_meta,omitempty"`
 	ExpiresAt         *int64               `json:"expires_at,omitempty"`
@@ -57,6 +58,7 @@ func toCosmosItem(k *entity.APIKey) *cosmosItem {
 		CurrentMonth:      k.CurrentMonth,
 		Status:            k.Status,
 		IsActive:          k.IsActive,
+		AllowSelfRotate:   k.AllowSelfRotate,
 		LastUsedAt:        k.LastUsedAt,
 		Rotation:          k.Rotation,
 		ExpiresAt:         k.ExpiresAt,
@@ -84,6 +86,7 @@ func fromCosmosItem(item *cosmosItem) *entity.APIKey {
 		CurrentMonth:      item.CurrentMonth,
 		Status:            item.Status,
 		IsActive:          item.IsActive,
+		AllowSelfRotate:   item.AllowSelfRotate,
 		LastUsedAt:        item.LastUsedAt,
 		Rotation:          item.Rotation,
 		ExpiresAt:         item.ExpiresAt,
@@ -312,6 +315,9 @@ func (r *CosmosDBRepository) UpdateKeySettings(ctx context.Context, keyHash stri
 	}
 	if input.MonthlyQuota != nil {
 		patch.AppendSet("/monthly_quota", *input.MonthlyQuota)
+	}
+	if input.AllowSelfRotate != nil {
+		patch.AppendSet("/allow_self_rotate", *input.AllowSelfRotate)
 	}
 
 	resp, err := r.container.PatchItem(ctx, pk, pkVal, patch, nil)

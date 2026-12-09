@@ -343,7 +343,7 @@ func TestVerifyUsecase_VerifyKey(t *testing.T) {
 			if tc.name == "Rate Limit Exceeded" {
 				limiter = rateLimitExceededLimiter
 			}
-			uc := NewVerifyUsecase(repo, limiter)
+			uc := NewVerifyUsecase(repo, limiter, testHashSecret)
 
 			input := entity.VerifyKeyInput{
 				RawKey:        tc.inputRawKey,
@@ -381,7 +381,7 @@ func TestVerifyUsecase_VerifyKey(t *testing.T) {
 		repo := &MockKeyRepository{
 			GetKeyByHashFunc: func(ctx context.Context, keyHash string) (*entity.APIKey, error) {
 				return &entity.APIKey{
-					PK:           "KEY#" + HashKey("tlge-live-rotating-valid"),
+					PK:           "KEY#" + mustHashKey(t, "tlge-live-rotating-valid"),
 					KeyID:        "kid-rot-valid",
 					Status:       entity.StatusRotating,
 					IsActive:     true,
@@ -394,7 +394,7 @@ func TestVerifyUsecase_VerifyKey(t *testing.T) {
 				}, nil
 			},
 		}
-		uc := NewVerifyUsecase(repo, defaultLimiter)
+		uc := NewVerifyUsecase(repo, defaultLimiter, testHashSecret)
 		res, err := uc.VerifyKey(context.Background(), entity.VerifyKeyInput{
 			RawKey: "tlge-live-rotating-valid",
 		})
@@ -408,7 +408,7 @@ func TestVerifyUsecase_VerifyKey(t *testing.T) {
 		repo := &MockKeyRepository{
 			GetKeyByHashFunc: func(ctx context.Context, keyHash string) (*entity.APIKey, error) {
 				return &entity.APIKey{
-					PK:                "KEY#" + HashKey("tlge-live-inc-err"),
+					PK:                "KEY#" + mustHashKey(t, "tlge-live-inc-err"),
 					KeyID:             "kid-inc-err",
 					Status:            entity.StatusActive,
 					IsActive:          true,
@@ -423,12 +423,22 @@ func TestVerifyUsecase_VerifyKey(t *testing.T) {
 				return 0, errors.New("dynamo increment error")
 			},
 		}
-		uc := NewVerifyUsecase(repo, defaultLimiter)
+		uc := NewVerifyUsecase(repo, defaultLimiter, testHashSecret)
 		res, err := uc.VerifyKey(context.Background(), entity.VerifyKeyInput{
 			RawKey: "tlge-live-inc-err",
 		})
 		if err != nil || !res.Valid {
 			t.Fatalf("expected allow on quota increment failure (fail-open), got %v", res)
+		}
+	})
+
+	t.Run("VerifyKey fails when hash secret is empty", func(t *testing.T) {
+		uc := NewVerifyUsecase(&MockKeyRepository{}, defaultLimiter, "")
+		_, err := uc.VerifyKey(context.Background(), entity.VerifyKeyInput{
+			RawKey: "tlge-live-any",
+		})
+		if err == nil {
+			t.Fatalf("expected error when hashSecret is empty")
 		}
 	})
 

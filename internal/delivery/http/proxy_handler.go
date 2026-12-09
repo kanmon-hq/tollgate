@@ -65,10 +65,21 @@ type routeEntry struct {
 
 // MultiTargetProxy はパスプレフィックスに基づいて振り分けるリバースプロキシ
 type MultiTargetProxy struct {
-	routes        []*routeEntry
-	defaultProxy  *httputil.ReverseProxy
-	defaultTarget *url.URL
-	verifyUsecase *usecase.VerifyUsecase
+	routes                 []*routeEntry
+	defaultProxy           *httputil.ReverseProxy
+	defaultTarget          *url.URL
+	verifyUsecase          *usecase.VerifyUsecase
+	defaultRequireTenantID bool
+}
+
+// ProxyOption は MultiTargetProxy の挙動をカスタマイズするオプション関数
+type ProxyOption func(*MultiTargetProxy)
+
+// WithDefaultRequireTenantID はサービスキー利用時に X-Tenant-ID ヘッダーを必須とするかの既定値を設定する
+func WithDefaultRequireTenantID(require bool) ProxyOption {
+	return func(p *MultiTargetProxy) {
+		p.defaultRequireTenantID = require
+	}
 }
 
 type errorResponse struct {
@@ -139,7 +150,7 @@ func createSingleProxy(target *url.URL, prefix string, stripPrefix bool) *httput
 }
 
 // NewMultiTargetProxy は設定リストから MultiTargetProxy を構築する
-func NewMultiTargetProxy(routes []*RouteConfig, defaultTargetURL string, verifyUsecase *usecase.VerifyUsecase) (*MultiTargetProxy, error) {
+func NewMultiTargetProxy(routes []*RouteConfig, defaultTargetURL string, verifyUsecase *usecase.VerifyUsecase, opts ...ProxyOption) (*MultiTargetProxy, error) {
 	var entries []*routeEntry
 
 	for _, cfg := range routes {
@@ -162,11 +173,12 @@ func NewMultiTargetProxy(routes []*RouteConfig, defaultTargetURL string, verifyU
 
 		entries = append(entries, &routeEntry{
 			config: &RouteConfig{
-				Prefix:      prefix,
-				Target:      cfg.Target,
-				Scope:       cfg.Scope,
-				StripPrefix: cfg.StripPrefix,
-				PathRules:   cfg.PathRules,
+				Prefix:          prefix,
+				Target:          cfg.Target,
+				Scope:           cfg.Scope,
+				StripPrefix:     cfg.StripPrefix,
+				RequireTenantID: cfg.RequireTenantID,
+				PathRules:       cfg.PathRules,
 			},
 			prefixSlash: prefix + "/",
 			target:      target,
@@ -185,12 +197,19 @@ func NewMultiTargetProxy(routes []*RouteConfig, defaultTargetURL string, verifyU
 		defProxy = createSingleProxy(dt, "", false)
 	}
 
-	return &MultiTargetProxy{
-		routes:        entries,
-		defaultProxy:  defProxy,
-		defaultTarget: defTarget,
-		verifyUsecase: verifyUsecase,
-	}, nil
+	m := &MultiTargetProxy{
+		routes:                 entries,
+		defaultProxy:           defProxy,
+		defaultTarget:          defTarget,
+		verifyUsecase:          verifyUsecase,
+		defaultRequireTenantID: true,
+	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(m)
+		}
+	}
+	return m, nil
 }
 
 // LoadRoutesFromEnvOrConfig は環境変数や設定ファイルからルート定義を読み込む
@@ -302,6 +321,13 @@ func (m *MultiTargetProxy) resolveRequiredScope(route *routeEntry, reqPath strin
 		}
 	}
 	return route.config.Scope
+}
+
+func (m *MultiTargetProxy) shouldRequireTenantID(route *routeEntry) bool {
+	if route != nil && route.config != nil && route.config.RequireTenantID != nil {
+		return *route.config.RequireTenantID
+	}
+	return m.defaultRequireTenantID
 }
 
 // matchRoute はリクエストパスにマッチする最長のルートを検索する
@@ -427,8 +453,8 @@ func (m *MultiTargetProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			r.Header.Del(h)
 		}
 	} else {
-		// 【サービスキー (動的マルチテナント)】
-		if clientTenantID == "" {
+		// 【サービスキー (動的マルチテナント / サービス間連携)】
+		if clientTenantID == "" && m.shouldRequireTenantID(route) {
 			writeJSONError(w, http.StatusBadRequest, "missing_tenant_id",
 				"X-Tenant-ID header is required when using a service API key without a bound tenant",
 				"tenant_required")
@@ -439,7 +465,9 @@ func (m *MultiTargetProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// 要件 T-2: サービスキー (BFF 等) 経由の場合はユーザーコンテキストヘッダーを除去せず透過フォワード
 	}
 
-	r.Header.Set("X-Tenant-ID", resolvedTenantID)
+	if resolvedTenantID != "" {
+		r.Header.Set("X-Tenant-ID", resolvedTenantID)
+	}
 	r.Header.Set("X-Key-ID", verifyOut.KeyID)
 	r.Header.Set("X-Key-Prefix", verifyOut.KeyPrefix)
 	if resolvedServiceID != "" {

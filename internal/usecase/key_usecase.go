@@ -8,7 +8,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"os"
 	"strings"
 	"time"
 
@@ -18,16 +17,21 @@ import (
 )
 
 type KeyUsecase struct {
-	repo repository.KeyRepository
+	repo       repository.KeyRepository
+	hashSecret string
 }
 
-func NewKeyUsecase(repo repository.KeyRepository) *KeyUsecase {
-	return &KeyUsecase{repo: repo}
+func NewKeyUsecase(repo repository.KeyRepository, hashSecret string) *KeyUsecase {
+	return &KeyUsecase{
+		repo:       repo,
+		hashSecret: hashSecret,
+	}
 }
 
 const (
-	RawKeyPrefix    = "tlge-live-"
-	KeyPrefixLength = len(RawKeyPrefix) + 4 // 例: "tlge-live-8f9c" (14文字)
+	RawKeyPrefix                  = "tlge-live-"
+	KeyPrefixLength               = len(RawKeyPrefix) + 4 // 例: "tlge-live-8f9c" (14文字)
+	MaxSelfRotateGracePeriodHours = 168                   // セルフ・ローテーションの最大猶予期間 (7日間)
 )
 
 // ExtractKeyPrefix は安全にプレフィックス部分を抽出する
@@ -48,16 +52,14 @@ func GenerateRawKey() (string, error) {
 }
 
 // HashKey は平文キーの HMAC-SHA256 ダイジェスト文字列を生成する
-func HashKey(rawKey string) string {
-	secret := os.Getenv("API_KEY_HASH_SECRET")
-	if secret == "" {
-		// フォールバック: 環境変数未設定時でも挙動を維持（本番では必ず設定すること）
-		secret = "default-api-key-hash-secret-change-me"
+func HashKey(rawKey, secret string) (string, error) {
+	if strings.TrimSpace(secret) == "" {
+		return "", errors.New("API_KEY_HASH_SECRET is not configured")
 	}
 
 	mac := hmac.New(sha256.New, []byte(secret))
 	mac.Write([]byte(rawKey))
-	return hex.EncodeToString(mac.Sum(nil))
+	return hex.EncodeToString(mac.Sum(nil)), nil
 }
 
 // CreateKey は新しい API キーを発行し、DynamoDB にハッシュを保存した上で平文キーを1度だけ返却する
@@ -71,7 +73,10 @@ func (u *KeyUsecase) CreateKey(ctx context.Context, input entity.CreateKeyInput)
 		return nil, err
 	}
 
-	keyHash := HashKey(rawKey)
+	keyHash, err := HashKey(rawKey, u.hashSecret)
+	if err != nil {
+		return nil, err
+	}
 	keyID := uuid.New().String()
 	keyPrefix := ExtractKeyPrefix(rawKey)
 
@@ -104,6 +109,7 @@ func (u *KeyUsecase) CreateKey(ctx context.Context, input entity.CreateKeyInput)
 		CurrentMonth:      monthStr,
 		Status:            entity.StatusActive,
 		IsActive:          true,
+		AllowSelfRotate:   input.AllowSelfRotate,
 		ExpiresAt:         expiresAt,
 		ItemType:          "KEY",
 		CreatedAt:         nowStr,
@@ -197,19 +203,124 @@ func (u *KeyUsecase) RotateKey(ctx context.Context, keyID string, input entity.R
 		return nil, err
 	}
 
-	oldKeyHash := key.GetHash()
-	newRawKey, err := GenerateRawKey()
-	if err != nil {
-		return nil, err
-	}
-	newKeyHash := HashKey(newRawKey)
-	newPrefix := ExtractKeyPrefix(newRawKey)
-
 	hours := input.GracePeriodHours
 	if hours <= 0 {
 		hours = 24
 	}
-	graceExpires := time.Now().UTC().Add(time.Duration(hours) * time.Hour)
+	return u.issueRotatedKey(ctx, keyID, key.GetHash(), hours)
+}
+
+// resolveValidSelfKey は平文 API キーを検証し、未失効・未期限切れのキー情報とそのハッシュを返す
+func (u *KeyUsecase) resolveValidSelfKey(ctx context.Context, rawKey string) (string, *entity.APIKey, error) {
+	trimmedKey := strings.TrimSpace(rawKey)
+	if trimmedKey == "" {
+		return "", nil, entity.ErrInvalidAPIKey
+	}
+
+	keyHash, err := HashKey(trimmedKey, u.hashSecret)
+	if err != nil {
+		return "", nil, err
+	}
+
+	key, err := u.repo.GetKeyByHash(ctx, keyHash)
+	if err != nil {
+		return "", nil, err
+	}
+	if key == nil {
+		return "", nil, entity.ErrInvalidAPIKey
+	}
+
+	if key.ExpiresAt != nil && *key.ExpiresAt < time.Now().Unix() {
+		return "", nil, entity.ErrInvalidAPIKey
+	}
+	if key.Status == entity.StatusRotating && key.Rotation != nil && time.Now().After(key.Rotation.GracePeriodExpiresAt) {
+		return "", nil, entity.ErrInvalidAPIKey
+	}
+	if !key.IsActive || key.Status == entity.StatusSuspended || key.Status == entity.StatusRevoked {
+		return "", nil, entity.ErrInvalidAPIKey
+	}
+
+	return keyHash, key, nil
+}
+
+// GetSelfKey は現行 API キー自身のメタデータを取得する (内部ハッシュはマスクして返却)
+func (u *KeyUsecase) GetSelfKey(ctx context.Context, rawKey string) (*entity.APIKey, error) {
+	_, key, err := u.resolveValidSelfKey(ctx, rawKey)
+	if err != nil {
+		return nil, err
+	}
+
+	copied := *key
+	if copied.Rotation != nil {
+		rm := *copied.Rotation
+		rm.OldKeyHash = ""
+		copied.Rotation = &rm
+	}
+	return &copied, nil
+}
+
+// SelfRotateKey は現行 API キー自身によるゼロダウンタイム・セルフ・ローテーションを実行する
+func (u *KeyUsecase) SelfRotateKey(ctx context.Context, rawKey string, input entity.SelfRotateKeyInput) (*entity.RotateKeyOutput, error) {
+	oldKeyHash, key, err := u.resolveValidSelfKey(ctx, rawKey)
+	if err != nil {
+		return nil, err
+	}
+
+	if key.Status == entity.StatusRotating {
+		return nil, entity.ErrKeyNotActiveForRotation
+	}
+	if key.Status != entity.StatusActive {
+		return nil, entity.ErrInvalidAPIKey
+	}
+	if !key.AllowSelfRotate {
+		return nil, entity.ErrSelfRotateNotAllowed
+	}
+
+	hours := input.GracePeriodHours
+	if hours == 0 {
+		hours = 24
+	}
+	if hours < 0 || hours > MaxSelfRotateGracePeriodHours {
+		return nil, entity.ErrInvalidGracePeriod
+	}
+
+	return u.issueRotatedKey(ctx, key.KeyID, oldKeyHash, hours)
+}
+
+// SelfRevokeKey はローテーション移行中の旧 API キー自身による即時失効を実行する (rotating 中の旧キーのみ許可)
+func (u *KeyUsecase) SelfRevokeKey(ctx context.Context, rawKey string) (*entity.SelfRevokeKeyOutput, error) {
+	keyHash, key, err := u.resolveValidSelfKey(ctx, rawKey)
+	if err != nil {
+		return nil, err
+	}
+
+	if key.Status != entity.StatusRotating {
+		return nil, entity.ErrSelfRevokeNotAllowed
+	}
+
+	if err := u.repo.UpdateKeyStatus(ctx, keyHash, entity.StatusRevoked, false); err != nil {
+		return nil, err
+	}
+
+	return &entity.SelfRevokeKeyOutput{
+		KeyID:     key.KeyID,
+		KeyPrefix: key.KeyPrefix,
+		Status:    string(entity.StatusRevoked),
+		Message:   "key revoked successfully",
+	}, nil
+}
+
+func (u *KeyUsecase) issueRotatedKey(ctx context.Context, keyID, oldKeyHash string, gracePeriodHours int) (*entity.RotateKeyOutput, error) {
+	newRawKey, err := GenerateRawKey()
+	if err != nil {
+		return nil, err
+	}
+	newKeyHash, err := HashKey(newRawKey, u.hashSecret)
+	if err != nil {
+		return nil, err
+	}
+	newPrefix := ExtractKeyPrefix(newRawKey)
+	graceExpires := time.Now().UTC().Add(time.Duration(gracePeriodHours) * time.Hour)
 
 	_, err = u.repo.RotateKey(ctx, entity.RotateKeyParams{
 		OldKeyHash:           oldKeyHash,

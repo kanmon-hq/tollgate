@@ -18,14 +18,16 @@ type updateLastUsedJob struct {
 type VerifyUsecase struct {
 	repo        repository.KeyRepository
 	limiter     repository.RateLimiter
+	hashSecret  string
 	lastUsedMap sync.Map // keyHash -> time.Time (1分以内の重複更新をスロットリング)
 	updateChan  chan updateLastUsedJob
 }
 
-func NewVerifyUsecase(repo repository.KeyRepository, limiter repository.RateLimiter) *VerifyUsecase {
+func NewVerifyUsecase(repo repository.KeyRepository, limiter repository.RateLimiter, hashSecret string) *VerifyUsecase {
 	u := &VerifyUsecase{
 		repo:       repo,
 		limiter:    limiter,
+		hashSecret: hashSecret,
 		updateChan: make(chan updateLastUsedJob, 4096),
 	}
 
@@ -73,7 +75,11 @@ func (u *VerifyUsecase) VerifyKey(ctx context.Context, input entity.VerifyKeyInp
 		metrics.VerificationDuration.WithLabelValues("global").Observe(time.Since(start).Seconds())
 	}()
 
-	keyHash := HashKey(input.RawKey)
+	keyHash, err := HashKey(input.RawKey, u.hashSecret)
+	if err != nil {
+		metrics.VerificationsTotal.WithLabelValues("unknown", "rejected", "config_error").Inc()
+		return nil, err
+	}
 	key, err := u.repo.GetKeyByHash(ctx, keyHash)
 	if err != nil {
 		metrics.VerificationsTotal.WithLabelValues("unknown", "rejected", "db_error").Inc()

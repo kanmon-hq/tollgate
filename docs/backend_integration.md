@@ -31,7 +31,7 @@ Tollgate intercepts client requests, authenticates credentials, and injects vali
 
 | Header | Required | Type / Format | Description |
 |:---|:---:|:---|:---|
-| `X-Tenant-ID` | **Yes** | String (UUID / identifier) | **Tenant ID**. Identifies tenant boundary for data isolation.<br>• *Tenant Keys*: Automatically injected from key metadata. Mismatch with client header yields `403 Forbidden`.<br>• *Service Keys*: Forwarded from client header if supplied; missing yields `400 Bad Request`. |
+| `X-Tenant-ID` | **Yes** *(optional when `require_tenant_id: false`)* | String (UUID / identifier) | **Tenant ID**. Identifies tenant boundary for data isolation.<br>• *Tenant Keys*: Automatically injected from key metadata. Mismatch with client header yields `403 Forbidden`.<br>• *Service Keys*: Forwarded from client header if supplied; missing yields `400 Bad Request` by default (can be made optional via `REQUIRE_TENANT_ID=false` or per-route `"require_tenant_id": false`). |
 | `X-Key-ID` | **Yes** | String (UUID) | Unique identifier of the authenticated API key. Used for audit logging and usage tracking. |
 | `X-Key-Prefix` | **Yes** | String (e.g. `tlge-live-8f9c`) | Prefix identifier of the API key for troubleshooting and log correlation. |
 | `X-Service-ID` | **Yes** | String | Service identifier configured for the key. Mismatch with client header yields `403 Forbidden`. |
@@ -56,9 +56,11 @@ To prevent client spoofing, headers containing user context are conditionally fi
    - Client specifies `X-Tenant-ID` matching key metadata: Allowed.
    - Client specifies `X-Tenant-ID` **mismatching** key metadata: **`403 Forbidden` (`tenant_mismatch`)** Fail-Fast.
    - Client specifies `X-Service-ID` mismatching key metadata: **`403 Forbidden` (`service_mismatch`)** Fail-Fast.
-2. **Service Keys (Keys without `tenant_id` configured, e.g. BFF)**:
+2. **Service Keys (Keys without `tenant_id` configured, e.g. BFF / service-to-service)**:
    - Client specifies `X-Tenant-ID`: Forwarded directly.
-   - Client specifies **no** `X-Tenant-ID`: **`400 Bad Request` (`missing_tenant_id`)** Fail-Fast.
+   - Client specifies **no** `X-Tenant-ID`:
+     - By default (`REQUIRE_TENANT_ID=true`): **`400 Bad Request` (`missing_tenant_id`)** Fail-Fast.
+     - When `REQUIRE_TENANT_ID=false` or route-level `"require_tenant_id": false`: Allowed through without injecting `X-Tenant-ID`.
 
 ---
 

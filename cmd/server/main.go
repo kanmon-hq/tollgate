@@ -159,13 +159,18 @@ func main() {
 		limiter = inMemoryLimiter
 	}
 
-	keyUsecase := usecase.NewKeyUsecase(repo)
-	verifyUsecase := usecase.NewVerifyUsecase(repo, limiter)
+	keyUsecase := usecase.NewKeyUsecase(repo, cfg.APIKeyHashSecret)
+	verifyUsecase := usecase.NewVerifyUsecase(repo, limiter, cfg.APIKeyHashSecret)
 
 	// 5. 動的ルート定義 & リバースプロキシ構築
 	var proxyHandler http.Handler
 	if len(cfg.Routes) > 0 || cfg.ForwardTargetURL != "" {
-		proxy, err := deliveryHttp.NewMultiTargetProxy(cfg.Routes, cfg.ForwardTargetURL, verifyUsecase)
+		proxy, err := deliveryHttp.NewMultiTargetProxy(
+			cfg.Routes,
+			cfg.ForwardTargetURL,
+			verifyUsecase,
+			deliveryHttp.WithDefaultRequireTenantID(cfg.RequireTenantID),
+		)
 		if err != nil {
 			log.Fatalf("failed to initialize proxy: %v", err)
 		}

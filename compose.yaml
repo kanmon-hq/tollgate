@@ -10,6 +10,8 @@ services:
       - .env
     environment:
       PORT: 8080 # ポートマッピングと合わせて明示的に指定
+      ADMIN_API_KEY_PREVIOUS: ${ADMIN_API_KEY_PREVIOUS:-}
+      REQUIRE_TENANT_ID: ${REQUIRE_TENANT_ID:-true}
       STORAGE_BACKEND: ${STORAGE_BACKEND:-${DB_BACKEND:-dynamodb}}
       RATE_LIMIT_BACKEND: ${RATE_LIMIT_BACKEND:-memory}
       DYNAMODB_ENDPOINT: ${DYNAMODB_ENDPOINT:-http://dynamodb:8000}
