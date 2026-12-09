@@ -45,3 +45,6 @@ Thumbs.db
 
 # Merge / Patch backups
 *.orig
+
+# Playwright MCP
+.playwright-mcp/
