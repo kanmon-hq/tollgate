@@ -122,14 +122,19 @@ func (m *fullMockKeyRepo) RotateKey(ctx context.Context, params entity.RotateKey
 	}
 	newK := *oldK
 	newK.PK = "KEY#" + params.NewKeyHash
+	if params.NewKeyID != "" {
+		newK.KeyID = params.NewKeyID
+	}
 	newK.KeyPrefix = params.NewKeyPrefix
 	newK.Status = entity.StatusActive
+	newK.IsActive = true
 	newK.Rotation = nil
 	if params.UpdateExpires {
 		newK.ExpiresAt = params.NewExpiresAt
 		newK.TTLSeconds = params.NewTTLSeconds
 	}
 	m.keysByHash[params.NewKeyHash] = &newK
+	m.keysByID[newK.KeyID] = &newK
 	return &newK, nil
 }
 
@@ -308,6 +313,23 @@ func TestAdminAPI_FullOperations(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("RotateKey expected 200, got %d", rec.Code)
 	}
+	var rotateResp entity.RotateKeyOutput
+	if err := json.Unmarshal(rec.Body.Bytes(), &rotateResp); err != nil {
+		t.Fatalf("failed to decode rotate response: %v", err)
+	}
+	if rotateResp.KeyID == "" || rotateResp.KeyID == keyID {
+		t.Fatalf("expected distinct new key_id on rotate, got %q (old=%q)", rotateResp.KeyID, keyID)
+	}
+
+	// rotating 状態の旧キーに対する再ローテーションは 409 Conflict
+	req = httptest.NewRequest(http.MethodPost, "/v1/admin/keys/"+keyID+"/rotate", bytes.NewReader(rotateBody))
+	req.Header.Set("Authorization", "Bearer "+adminKey)
+	req.Header.Set("Content-Type", "application/json")
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("re-rotating old rotating key expected 409, got %d: %s", rec.Code, rec.Body.String())
+	}
 
 	// 8. POST /v1/admin/verify (Verify Key)
 	verifyBody, _ := json.Marshal(entity.VerifyKeyInput{
@@ -323,13 +345,28 @@ func TestAdminAPI_FullOperations(t *testing.T) {
 		t.Fatalf("VerifyKey expected 200, got %d", rec.Code)
 	}
 
-	// 9. DELETE /v1/admin/keys/{key_id} (Delete Key)
+	// 9. DELETE /v1/admin/keys/{key_id} (旧キーを削除しても新キーは active で残ること)
 	req = httptest.NewRequest(http.MethodDelete, "/v1/admin/keys/"+keyID, nil)
 	req.Header.Set("Authorization", "Bearer "+adminKey)
 	rec = httptest.NewRecorder()
 	router.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("DeleteKey expected 200, got %d", rec.Code)
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "/v1/admin/keys/"+rotateResp.KeyID, nil)
+	req.Header.Set("Authorization", "Bearer "+adminKey)
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET new rotated key after deleting old key expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var activeNewKey entity.APIKey
+	if err := json.Unmarshal(rec.Body.Bytes(), &activeNewKey); err != nil {
+		t.Fatalf("decode active new key: %v", err)
+	}
+	if activeNewKey.Status != entity.StatusActive || !activeNewKey.IsActive {
+		t.Fatalf("expected new rotated key to remain active, got %+v", activeNewKey)
 	}
 
 	// 10. GET /openapi.json & /docs & /metrics

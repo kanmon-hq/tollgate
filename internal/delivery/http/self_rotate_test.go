@@ -132,6 +132,9 @@ func TestSelfRotateEndpoint(t *testing.T) {
 	if rotated.NewRawKey == "" || rotated.NewRawKey == created.RawKey {
 		t.Fatalf("expected new raw key, got %q", rotated.NewRawKey)
 	}
+	if rotated.KeyID == "" || rotated.KeyID == created.KeyID {
+		t.Fatalf("expected distinct new key_id on self rotate, got %q (old=%q)", rotated.KeyID, created.KeyID)
+	}
 
 	// 6. 旧キー (rotating) での再セルフ・ローテーション -> 409 Conflict
 	reqOld := httptest.NewRequest(http.MethodPost, "/v1/keys/self/rotate", bytes.NewReader([]byte(`{}`)))
@@ -157,6 +160,9 @@ func TestSelfRotateEndpoint(t *testing.T) {
 	if err := json.Unmarshal(recSecond.Body.Bytes(), &rotatedSecond); err != nil {
 		t.Fatalf("unmarshal second rotate output: %v", err)
 	}
+	if rotatedSecond.KeyID == "" || rotatedSecond.KeyID == rotated.KeyID {
+		t.Fatalf("expected distinct new key_id on second self rotate, got %q", rotatedSecond.KeyID)
+	}
 
 	// 8. GET /v1/keys/self (401 / 200 & OldKeyHash マスク)
 	reqSelfUnauth := httptest.NewRequest(http.MethodGet, "/v1/keys/self", nil)
@@ -177,7 +183,7 @@ func TestSelfRotateEndpoint(t *testing.T) {
 	if err := json.Unmarshal(recSelfNew.Body.Bytes(), &selfNew); err != nil {
 		t.Fatalf("unmarshal self key: %v", err)
 	}
-	if selfNew.KeyID != created.KeyID || selfNew.Status != entity.StatusActive || !selfNew.AllowSelfRotate {
+	if selfNew.KeyID != rotatedSecond.KeyID || selfNew.Status != entity.StatusActive || !selfNew.AllowSelfRotate {
 		t.Errorf("unexpected self key metadata: %+v", selfNew)
 	}
 
@@ -336,7 +342,7 @@ func TestSelfRotateEndpoint_Expiration(t *testing.T) {
 	// 5. PATCH で expires_in: 0 (無期限化)
 	zero := int64(0)
 	patchClearBody, _ := json.Marshal(entity.UpdateKeyInput{ExpiresIn: &zero})
-	reqClear := httptest.NewRequest(http.MethodPatch, "/v1/admin/keys/"+created.KeyID, bytes.NewReader(patchClearBody))
+	reqClear := httptest.NewRequest(http.MethodPatch, "/v1/admin/keys/"+rotOut.KeyID, bytes.NewReader(patchClearBody))
 	reqClear.Header.Set("Authorization", "Bearer "+adminKey)
 	reqClear.Header.Set("Content-Type", "application/json")
 	recClear := httptest.NewRecorder()

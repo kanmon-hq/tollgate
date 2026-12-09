@@ -147,6 +147,7 @@ func TestSQLRepository_CRUD(t *testing.T) {
 	// 9. RotateKey
 	rotated, err := repo.RotateKey(ctx, entity.RotateKeyParams{
 		OldKeyHash:           "hash123",
+		NewKeyID:             "key_abc_rotated",
 		NewKeyHash:           "hash456",
 		NewKeyPrefix:         "tg_live_new",
 		GracePeriodExpiresAt: time.Now().Add(24 * time.Hour),
@@ -154,11 +155,11 @@ func TestSQLRepository_CRUD(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RotateKey failed: %v", err)
 	}
-	if rotated.KeyPrefix != "tg_live_new" || rotated.Status != entity.StatusActive {
+	if rotated.KeyID != "key_abc_rotated" || rotated.KeyPrefix != "tg_live_new" || rotated.Status != entity.StatusActive {
 		t.Fatalf("RotateKey unexpected return: %+v", rotated)
 	}
 
-	// 旧キーが rotating になっており rotation_meta があることを確認
+	// 旧キーが rotating になっており rotation_meta があること、新旧とも個別の key_id で取得できることを確認
 	oldKeyAfterRotate, err := repo.GetKeyByHash(ctx, "hash123")
 	if err != nil {
 		t.Fatalf("GetKeyByHash old key failed: %v", err)
@@ -166,8 +167,14 @@ func TestSQLRepository_CRUD(t *testing.T) {
 	if oldKeyAfterRotate.Status != entity.StatusRotating || oldKeyAfterRotate.Rotation == nil || oldKeyAfterRotate.Rotation.OldKeyHash != "hash123" {
 		t.Fatalf("old key after rotate invalid: %+v", oldKeyAfterRotate)
 	}
+	if gotOldByID, err := repo.GetKeyByID(ctx, "key_abc"); err != nil || gotOldByID == nil || gotOldByID.Status != entity.StatusRotating {
+		t.Fatalf("expected old rotating key via GetKeyByID, got %+v, err=%v", gotOldByID, err)
+	}
+	if gotNewByID, err := repo.GetKeyByID(ctx, "key_abc_rotated"); err != nil || gotNewByID == nil || gotNewByID.Status != entity.StatusActive {
+		t.Fatalf("expected new active key via GetKeyByID, got %+v, err=%v", gotNewByID, err)
+	}
 
-	// 10. DeleteKey
+	// 10. DeleteKey (旧キー削除後も新キーが active で残ること)
 	if err := repo.DeleteKey(ctx, "hash123"); err != nil {
 		t.Fatalf("DeleteKey failed: %v", err)
 	}
@@ -177,6 +184,10 @@ func TestSQLRepository_CRUD(t *testing.T) {
 	}
 	if delCheck != nil {
 		t.Fatalf("expected nil after delete, got %+v", delCheck)
+	}
+	remainedNew, err := repo.GetKeyByID(ctx, "key_abc_rotated")
+	if err != nil || remainedNew == nil || remainedNew.Status != entity.StatusActive {
+		t.Fatalf("expected new active key to remain after old key delete, got %+v, err=%v", remainedNew, err)
 	}
 
 	// 11. Ping

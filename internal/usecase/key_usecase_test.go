@@ -67,10 +67,17 @@ func TestKeyUsecase_CRUD_and_Lifecycle(t *testing.T) {
 			if oldK == nil {
 				return nil, errors.New("old key not found")
 			}
+			oldK.Status = entity.StatusRotating
 			newK := *oldK
 			newK.PK = "KEY#" + params.NewKeyHash
+			if params.NewKeyID != "" {
+				newK.KeyID = params.NewKeyID
+			}
 			newK.KeyPrefix = params.NewKeyPrefix
+			newK.Status = entity.StatusActive
+			newK.IsActive = true
 			keysByHash[params.NewKeyHash] = &newK
+			keysByID[newK.KeyID] = &newK
 			return &newK, nil
 		},
 		DeleteKeyFunc: func(ctx context.Context, keyHash string) error {
@@ -166,19 +173,23 @@ func TestKeyUsecase_CRUD_and_Lifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RotateKey failed: %v", err)
 	}
-	if rotateOut.NewRawKey == "" || rotateOut.KeyPrefix == "" {
-		t.Fatalf("unexpected rotate output: %+v", rotateOut)
+	if rotateOut.NewRawKey == "" || rotateOut.KeyPrefix == "" || rotateOut.KeyID == "" || rotateOut.KeyID == keyID {
+		t.Fatalf("unexpected rotate output (expected distinct new key_id): %+v", rotateOut)
 	}
 
-	// 8. DeleteKey
+	// 8. DeleteKey (旧キーを削除しても新キーは active のまま残る)
 	if err := usecase.DeleteKey(ctx, keyID); err != nil {
 		t.Fatalf("DeleteKey failed: %v", err)
 	}
 
-	// 9. GetKey (Not Found)
+	// 9. GetKey (旧キー Not Found、新キー Active)
 	_, err = usecase.GetKey(ctx, keyID)
 	if err == nil {
 		t.Fatalf("expected error for deleted key")
+	}
+	newGotKey, err := usecase.GetKey(ctx, rotateOut.KeyID)
+	if err != nil || newGotKey == nil || newGotKey.Status != entity.StatusActive {
+		t.Fatalf("expected rotated new key to remain active, got %+v, err=%v", newGotKey, err)
 	}
 }
 
@@ -344,6 +355,8 @@ func TestKeyUsecase_EmptyHashSecretErrors(t *testing.T) {
 				PK:        "KEY#old",
 				KeyID:     keyID,
 				ServiceID: "svc",
+				Status:    entity.StatusActive,
+				IsActive:  true,
 			}, nil
 		},
 	}
@@ -387,6 +400,9 @@ func TestKeyUsecase_SelfRotateKey(t *testing.T) {
 			oldK.Status = entity.StatusRotating
 			newK := *oldK
 			newK.PK = "KEY#" + params.NewKeyHash
+			if params.NewKeyID != "" {
+				newK.KeyID = params.NewKeyID
+			}
 			newK.KeyPrefix = params.NewKeyPrefix
 			newK.Status = entity.StatusActive
 			newK.IsActive = true
@@ -708,6 +724,9 @@ func TestKeyUsecase_ExpirationRefreshAndUpdate(t *testing.T) {
 			}
 			newK := *oldK
 			newK.PK = "KEY#" + params.NewKeyHash
+			if params.NewKeyID != "" {
+				newK.KeyID = params.NewKeyID
+			}
 			newK.KeyPrefix = params.NewKeyPrefix
 			newK.Status = entity.StatusActive
 			newK.IsActive = true
@@ -772,16 +791,19 @@ func TestKeyUsecase_ExpirationRefreshAndUpdate(t *testing.T) {
 		t.Errorf("expected ErrInvalidExpiresIn exceeding new 7d TTL, got %v", err)
 	}
 
-	// 5. 管理者 RotateKey では延長 (60日) および 0 (無期限化) が可能
+	// 5. 管理者 RotateKey では延長 (60日) および 0 (無期限化) が可能 (rotating 中の旧キーは拒否)
+	if _, err := uc.RotateKey(ctx, created.KeyID, entity.RotateKeyInput{}); !errors.Is(err, entity.ErrKeyNotActiveForRotation) {
+		t.Errorf("expected ErrKeyNotActiveForRotation for rotating key, got %v", err)
+	}
 	ttl60d := int64(60 * 24 * 3600)
-	rotAdminExt, err := uc.RotateKey(ctx, created.KeyID, entity.RotateKeyInput{ExpiresIn: &ttl60d})
+	rotAdminExt, err := uc.RotateKey(ctx, rot2.KeyID, entity.RotateKeyInput{ExpiresIn: &ttl60d})
 	if err != nil {
 		t.Fatalf("admin RotateKey extend failed: %v", err)
 	}
 	if rotAdminExt.ExpiresAt == nil || *rotAdminExt.ExpiresAt < time.Now().UTC().Add(59*24*time.Hour).Unix() {
 		t.Errorf("expected ~60d ExpiresAt after admin rotate, got %v", rotAdminExt.ExpiresAt)
 	}
-	rotAdminNoExp, err := uc.RotateKey(ctx, created.KeyID, entity.RotateKeyInput{ExpiresIn: &zero})
+	rotAdminNoExp, err := uc.RotateKey(ctx, rotAdminExt.KeyID, entity.RotateKeyInput{ExpiresIn: &zero})
 	if err != nil {
 		t.Fatalf("admin RotateKey clear expiry failed: %v", err)
 	}
@@ -791,7 +813,7 @@ func TestKeyUsecase_ExpirationRefreshAndUpdate(t *testing.T) {
 
 	// 6. UpdateKey での期限変更・0 無期限化・負数エラー
 	ttl90d := int64(90 * 24 * 3600)
-	updated90d, err := uc.UpdateKey(ctx, created.KeyID, entity.UpdateKeyInput{ExpiresIn: &ttl90d})
+	updated90d, err := uc.UpdateKey(ctx, rotAdminNoExp.KeyID, entity.UpdateKeyInput{ExpiresIn: &ttl90d})
 	if err != nil {
 		t.Fatalf("UpdateKey expires_in=90d failed: %v", err)
 	}
@@ -799,7 +821,7 @@ func TestKeyUsecase_ExpirationRefreshAndUpdate(t *testing.T) {
 		t.Errorf("expected 90d ExpiresAt and TTLSeconds, got ExpiresAt=%v, TTLSeconds=%d", updated90d.ExpiresAt, updated90d.TTLSeconds)
 	}
 
-	updatedNoExp, err := uc.UpdateKey(ctx, created.KeyID, entity.UpdateKeyInput{ExpiresIn: &zero})
+	updatedNoExp, err := uc.UpdateKey(ctx, rotAdminNoExp.KeyID, entity.UpdateKeyInput{ExpiresIn: &zero})
 	if err != nil {
 		t.Fatalf("UpdateKey expires_in=0 failed: %v", err)
 	}
@@ -808,7 +830,7 @@ func TestKeyUsecase_ExpirationRefreshAndUpdate(t *testing.T) {
 	}
 
 	neg := int64(-10)
-	if _, err := uc.UpdateKey(ctx, created.KeyID, entity.UpdateKeyInput{ExpiresIn: &neg}); !errors.Is(err, entity.ErrInvalidExpiresIn) {
+	if _, err := uc.UpdateKey(ctx, rotAdminNoExp.KeyID, entity.UpdateKeyInput{ExpiresIn: &neg}); !errors.Is(err, entity.ErrInvalidExpiresIn) {
 		t.Errorf("expected ErrInvalidExpiresIn for negative expires_in, got %v", err)
 	}
 }

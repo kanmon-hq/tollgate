@@ -234,6 +234,9 @@ func (u *KeyUsecase) RotateKey(ctx context.Context, keyID string, input entity.R
 	if err != nil {
 		return nil, err
 	}
+	if key.Status != entity.StatusActive {
+		return nil, entity.ErrKeyNotActiveForRotation
+	}
 
 	hours := input.GracePeriodHours
 	if hours <= 0 {
@@ -243,7 +246,7 @@ func (u *KeyUsecase) RotateKey(ctx context.Context, keyID string, input entity.R
 	if err != nil {
 		return nil, err
 	}
-	return u.issueRotatedKey(ctx, keyID, key.GetHash(), key.ExpiresAt, hours, updateExp, newExpiresAt, newTTL)
+	return u.issueRotatedKey(ctx, key.GetHash(), key.ExpiresAt, hours, updateExp, newExpiresAt, newTTL)
 }
 
 // resolveValidSelfKey は平文 API キーを検証し、未失効・未期限切れのキー情報とそのハッシュを返す
@@ -325,7 +328,7 @@ func (u *KeyUsecase) SelfRotateKey(ctx context.Context, rawKey string, input ent
 		return nil, err
 	}
 
-	return u.issueRotatedKey(ctx, key.KeyID, oldKeyHash, key.ExpiresAt, hours, updateExp, newExpiresAt, newTTL)
+	return u.issueRotatedKey(ctx, oldKeyHash, key.ExpiresAt, hours, updateExp, newExpiresAt, newTTL)
 }
 
 // SelfRevokeKey はローテーション移行中の旧 API キー自身による即時失効を実行する (rotating 中の旧キーのみ許可)
@@ -386,7 +389,7 @@ func resolveRotatedExpiration(oldKey *entity.APIKey, reqExpiresIn *int64, isSelf
 	return false, oldKey.ExpiresAt, 0, nil
 }
 
-func (u *KeyUsecase) issueRotatedKey(ctx context.Context, keyID, oldKeyHash string, oldExpiresAt *int64, gracePeriodHours int, updateExpires bool, newExpiresAt *int64, newTTLSeconds int64) (*entity.RotateKeyOutput, error) {
+func (u *KeyUsecase) issueRotatedKey(ctx context.Context, oldKeyHash string, oldExpiresAt *int64, gracePeriodHours int, updateExpires bool, newExpiresAt *int64, newTTLSeconds int64) (*entity.RotateKeyOutput, error) {
 	newRawKey, err := GenerateRawKey()
 	if err != nil {
 		return nil, err
@@ -395,11 +398,13 @@ func (u *KeyUsecase) issueRotatedKey(ctx context.Context, keyID, oldKeyHash stri
 	if err != nil {
 		return nil, err
 	}
+	newKeyID := uuid.New().String()
 	newPrefix := ExtractKeyPrefix(newRawKey)
 	graceExpires := time.Now().UTC().Add(time.Duration(gracePeriodHours) * time.Hour)
 
 	_, err = u.repo.RotateKey(ctx, entity.RotateKeyParams{
 		OldKeyHash:           oldKeyHash,
+		NewKeyID:             newKeyID,
 		NewKeyHash:           newKeyHash,
 		NewKeyPrefix:         newPrefix,
 		GracePeriodExpiresAt: graceExpires,
@@ -417,7 +422,7 @@ func (u *KeyUsecase) issueRotatedKey(ctx context.Context, keyID, oldKeyHash stri
 	}
 
 	return &entity.RotateKeyOutput{
-		KeyID:                keyID,
+		KeyID:                newKeyID,
 		KeyPrefix:            newPrefix,
 		NewRawKey:            newRawKey,
 		GracePeriodExpiresAt: graceExpires,

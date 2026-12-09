@@ -15,8 +15,8 @@ var (
 	ErrInvalidAPIKey = errors.New("invalid or inactive api key")
 	// ErrSelfRotateNotAllowed はセルフ・ローテーションが許可されていないキーに対するエラー
 	ErrSelfRotateNotAllowed = errors.New("self-rotation is not enabled for this api key")
-	// ErrKeyNotActiveForRotation は active 以外の状態（rotating 等）のキーをセルフ・ローテーションしようとした場合のエラー
-	ErrKeyNotActiveForRotation = errors.New("only active keys can be self-rotated")
+	// ErrKeyNotActiveForRotation は active 以外の状態（rotating 等）のキーをローテーションしようとした場合のエラー
+	ErrKeyNotActiveForRotation = errors.New("only active keys can be rotated")
 	// ErrInvalidGracePeriod はセルフ・ローテーションの猶予期間が許容範囲外の場合のエラー
 	ErrInvalidGracePeriod = errors.New("grace_period_hours must be between 1 and 168")
 	// ErrSelfRevokeNotAllowed は許可されていないキーに対する自己失効エラー
@@ -127,6 +127,7 @@ type SelfRotateKeyInput struct {
 // RotateKeyParams はリポジトリ層でローテーションを実行する際のパラメータ
 type RotateKeyParams struct {
 	OldKeyHash           string
+	NewKeyID             string
 	NewKeyHash           string
 	NewKeyPrefix         string
 	GracePeriodExpiresAt time.Time

@@ -339,10 +339,14 @@ func (r *FirestoreRepository) RotateKey(ctx context.Context, params entity.Rotat
 		baseKey := fromDoc(&oldDoc)
 		newKey = *baseKey
 		newKey.PK = "KEY#" + params.NewKeyHash
+		if params.NewKeyID != "" {
+			newKey.KeyID = params.NewKeyID
+		}
 		newKey.KeyPrefix = params.NewKeyPrefix
 		newKey.Status = entity.StatusActive
 		newKey.IsActive = true
 		newKey.Rotation = nil
+		newKey.CreatedAt = nowStr
 		newKey.UpdatedAt = nowStr
 		if params.UpdateExpires {
 			newKey.ExpiresAt = params.NewExpiresAt

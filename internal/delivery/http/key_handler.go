@@ -254,6 +254,9 @@ func RegisterKeyHandlers(api huma.API, u *usecase.KeyUsecase) {
 	}, func(ctx context.Context, input *RotateKeyRequest) (*RotateKeyResponse, error) {
 		out, err := u.RotateKey(ctx, input.KeyID, input.Body)
 		if err != nil {
+			if errors.Is(err, entity.ErrKeyNotActiveForRotation) {
+				return nil, huma.Error409Conflict(err.Error())
+			}
 			if errors.Is(err, entity.ErrInvalidExpiresIn) {
 				return nil, huma.Error400BadRequest(err.Error())
 			}

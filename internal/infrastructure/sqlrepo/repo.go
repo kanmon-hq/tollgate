@@ -372,10 +372,14 @@ func (r *SQLRepository) RotateKey(ctx context.Context, params entity.RotateKeyPa
 	// 3. 新キーを挿入
 	newKey := *oldKey
 	newKey.PK = "KEY#" + params.NewKeyHash
+	if params.NewKeyID != "" {
+		newKey.KeyID = params.NewKeyID
+	}
 	newKey.KeyPrefix = params.NewKeyPrefix
 	newKey.Status = entity.StatusActive
 	newKey.IsActive = true
 	newKey.Rotation = nil
+	newKey.CreatedAt = nowStr
 	newKey.UpdatedAt = nowStr
 	if params.UpdateExpires {
 		newKey.ExpiresAt = params.NewExpiresAt
