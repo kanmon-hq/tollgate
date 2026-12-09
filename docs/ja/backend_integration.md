@@ -31,7 +31,7 @@ Tollgate はリクエストを受信すると、API キーの検証・レート�
 Tollgate での検証成功時、バックエンドサービスへ転送される HTTP リクエストヘッダーに以下の認証コンテキスト情報が注入される。
 
 | ヘッダー名 | 必須性 | 型 / フォーマット | 説明 |
-|---|---|---|---|
+| :--- | :---: | :--- | :--- |
 | `X-Tenant-ID` | **原則必須** *(設定で任意化可)* | 文字列 (UUID / 識別子) | **テナント ID**。下流サービスでのマルチテナントデータ分離・アクセスコントロールのキーとして使用する。<br>・**テナントキー**: キー固定の `tenant_id` を付与（クライアント指定値と不一致の場合は `403 Forbidden` で遮断）。<br>・**サービスキー**: クライアントが指定した動的 `X-Tenant-ID` を透過フォワード（デフォルトは未指定時 `400 Bad Request`、`REQUIRE_TENANT_ID=false` またはルート設定 `"require_tenant_id": false` で任意化可能）。 |
 | `X-Key-ID` | **必須 (常に付与)** | 文字列 (UUID) | 使用された API キーの一意な ID。監査ログやキー単位の利用状況追跡に使用する。 |
 | `X-Key-Prefix` | **必須 (常に付与)** | 文字列 (例: `tlge-live-8f9c`) | API キーの先頭プレフィックス識別子。ログ出力やトラブルシューティングでのキー特定に使用する。 |
@@ -43,7 +43,7 @@ Tollgate での検証成功時、バックエンドサービスへ転送され�
 なりすまし（スプーフィング）防止のため、ユーザーコンテキスト情報を含むヘッダーは、**呼び出し元のキー種別に応じて透過または除去（Strip）** される。
 
 | 対象ヘッダー群 | サービスキー経由 (BFF / 内部サービス) | テナントキー経由 (外部テナント) |
-|---|---|---|
+| :--- | :--- | :--- |
 | `X-User-Id`<br>`X-User-Role`<br>`X-User-Email`<br>`X-Signature` 等 | **透過 (Forward)**<br>認証済み BFF からの正当なユーザーコンテキストとして下流へ転送される。 | **強制除去 (Strip)**<br>外部クライアントからの偽装を防ぐため、Tollgate でヘッダーを削除して下流へ転送する。 |
 
 ### 2.2 認証コンテキスト解決 & コンフリクト検証ルール
@@ -67,31 +67,6 @@ Tollgate リバースプロキシは、クライアントからのヘッダー�
 POST /v1/invoices HTTP/1.1
 Host: billing-service:8000
 X-Request-Id: 9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d
-X-Tenant-ID: tenant_corp_abc123
-X-Key-ID: 550e8400-e29b-41d4-a716-446655440000
-X-Key-Prefix: tlge-live-8f9c
-X-Service-ID: billing-service
-Content-Type: application/json
-```* | 文字列 | 呼び出し元サービス識別子。API キー発行時に設定された `service_id` が常に付与される（クライアント指定値と不一致の場合は `403 Forbidden` で遮断）。 |
-
-### 2.1 認証コンテキスト解決 & コンフリクト検証ルール
-
-Tollgate リバースプロキシは、クライアントからのヘッダースプーフィング防止とマルチテナント透過連携を両立するため、以下のロジックでヘッダーを制御・検証する：
-
-1. **テナントキー（API キーに `tenant_id` と `service_id` が設定されている場合）**:
-   - クライアントが `X-Tenant-ID` を**指定しない**場合：キーの `tenant_id` を自動注入して下流へ転送。
-   - クライアントが `X-Tenant-ID` を**指定し、キーと一致**する場合：正常通過。
-   - クライアントが `X-Tenant-ID` を**指定し、キーと不一致**の場合：**`403 Forbidden` (`tenant_mismatch`)** で即座にリクエストを拒絶（なりすまし・設定ミスの防止）。
-   - キーの `service_id` を `X-Service-ID` に自動注入（クライアント指定値と不一致の場合は **`403 Forbidden` (`service_mismatch`)** で拒絶）。
-2. **サービスキー（API キーに `tenant_id` が未設定、`service_id` が設定されている場合）**:
-   - クライアントが `X-Tenant-ID` を**指定**した場合：クライアント指定値をそのまま透過フォワード。キーの `service_id` を `X-Service-ID` に自動注入（クライアント指定値と不一致の場合は **`403 Forbidden` (`service_mismatch`)** で拒絶）。
-   - クライアントが `X-Tenant-ID` を**未指定**の場合：デフォルト（`REQUIRE_TENANT_ID=true`）では **`400 Bad Request` (`missing_tenant_id`)** で拒絶。`REQUIRE_TENANT_ID=false` またはルート個別 `"require_tenant_id": false` 指定時は `X-Tenant-ID` を付与せず通過。
-
-### ヘッダーの具体例
-
-```http
-POST /v1/invoices HTTP/1.1
-Host: billing-service:8000
 X-Tenant-ID: tenant_corp_abc123
 X-Key-ID: 550e8400-e29b-41d4-a716-446655440000
 X-Key-Prefix: tlge-live-8f9c
