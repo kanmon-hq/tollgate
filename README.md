@@ -299,7 +299,36 @@ go run ./cmd/bench/main.go -n 1000000 -c 50
 
 # Benchmark live instance
 go run ./cmd/bench/main.go -url http://localhost:8080/billing/test -key <RAW_KEY> -n 100000 -c 100
+
+# Go microbenchmarks
+go test -bench=. -benchmem -run=^$ ./internal/usecase ./internal/infrastructure/ratelimit
 ```
+
+#### Reference Benchmark Results
+
+Measured on `Go 1.27.1` / `Windows amd64` / `AMD Ryzen 9 7950X (16-Core)` in default in-process mode (`SQLite :memory:` + `InMemoryRateLimiter` + `httptest.NewServer`).
+
+**1,000,000 Requests Load Test (`go run ./cmd/bench`, `-n 1000000 -c 200`):**
+
+| Metric | Result |
+| :--- | :--- |
+| Total Requests | `1,000,000` |
+| Concurrency | `200 workers` |
+| Total Time | `58.403s` |
+| Throughput (RPS) | `17,122.24 req/sec` |
+| Success Rate (HTTP 200) | `1,000,000 (100.00%)` (`0` failures) |
+| Latency (Min / p50 / p90) | `0s` / `8.45ms` / `27.30ms` |
+| Latency (p99 / Max) | `55.12ms` / `96.75ms` |
+| Memory Alloc (Before → After) | `1.88 MB` → `34.21 MB` |
+| Goroutines (Before → After) | `15` → `891` |
+
+**Go Microbenchmarks (`-bench=. -benchmem`):**
+
+| Benchmark | Iterations | Time/op | Memory/op | Allocs/op |
+| :--- | :---: | :---: | :---: | :---: |
+| `BenchmarkMatchScope_Hit-32` | `166,805,554` | `6.822 ns/op` | `0 B/op` | `0 allocs/op` |
+| `BenchmarkMatchScope_Miss-32` | `152,360,767` | `8.206 ns/op` | `0 B/op` | `0 allocs/op` |
+| `BenchmarkCleanupContention-32` | `26,907,457` | `49.41 ns/op` | `90 B/op` | `2 allocs/op` |
 
 ---
 

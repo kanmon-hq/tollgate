@@ -542,12 +542,38 @@ go run ./cmd/bench/main.go -url http://localhost:8080/billing/test -key <API_KEY
 | `-url` | `""` (未指定) | 外部ターゲット URL。未指定時は最速インプロセスサーバーを自動起動して測定 |
 | `-key` | `""` | 外部ターゲット URL に送信する Bearer API キー |
 
-#### 測定項目  
+#### 測定項目
 
 - **スループット**: 秒間リクエスト処理数 (RPS)
 - **レイテンシ分布**: Min / p50 / p90 / p99 / Max (ミリ秒)
 - **成否ステータス内訳**: 200 OK / 429 Too Many Requests / 5xx エラー / コネクション切断数
 - **リソース消費統計**: テスト前後のメモリ使用量 (`Alloc`, `Sys`, `NumGC`) およびアクティブ Goroutine 数
+
+#### ベンチマーク実測結果（参考値）
+
+計測環境: `Go 1.27.1` / `Windows amd64` / `AMD Ryzen 9 7950X (16-Core)`、インプロセス構成（`SQLite :memory:` + `InMemoryRateLimiter` + `httptest.NewServer`）
+
+**100 万リクエスト高負荷ロードテスト（`go run ./cmd/bench`, `-n 1000000 -c 200`）:**
+
+| 指標 | 計測結果 |
+| :--- | :--- |
+| Total Requests | `1,000,000` |
+| Concurrency | `200 workers` |
+| Total Time | `58.403s` |
+| Throughput (RPS) | `17,122.24 req/sec` |
+| Success Rate (HTTP 200) | `1,000,000 (100.00%)`（失敗 `0` 件） |
+| Latency (Min / p50 / p90) | `0s` / `8.45ms` / `27.30ms` |
+| Latency (p99 / Max) | `55.12ms` / `96.75ms` |
+| Memory Alloc (Before → After) | `1.88 MB` → `34.21 MB` |
+| Goroutines (Before → After) | `15` → `891` |
+
+**Go マイクロベンチマーク（`go test -bench=. -benchmem -run=^$ ./internal/usecase ./internal/infrastructure/ratelimit`）:**
+
+| ベンチマーク | 回数 | 処理時間 | メモリ | アロケーション |
+| :--- | :---: | :---: | :---: | :---: |
+| `BenchmarkMatchScope_Hit-32` | `166,805,554` | `6.822 ns/op` | `0 B/op` | `0 allocs/op` |
+| `BenchmarkMatchScope_Miss-32` | `152,360,767` | `8.206 ns/op` | `0 B/op` | `0 allocs/op` |
+| `BenchmarkCleanupContention-32` | `26,907,457` | `49.41 ns/op` | `90 B/op` | `2 allocs/op` |
 
 ---
 
