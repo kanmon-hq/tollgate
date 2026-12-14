@@ -1,0 +1,61 @@
+# Tollgate
+
+> Tollgate is a pure-Go, single-binary API key management and distributed rate-limiting reverse proxy with zero required external dependencies. It serves as a lightweight, self-hosted alternative to Kong Gateway, Apache APISIX, AWS API Gateway, and Unkey—sustaining 17,000+ req/sec in ~34 MB of memory even with cache disabled on pure-Go SQLite.
+
+Tollgate focuses strictly on API key lifecycle management (HMAC-SHA256 at rest, zero-downtime rotation, opt-in self-service rotation, idempotent tenant offboarding), zero-allocation wildcard scope authorization (`6.822 ns/op`, `0 allocs/op`), multi-backend rate limiting (`memory`, `redis`/`valkey` Lua ZSET sliding window, `two-tier` L1+L2, `dynamodb` fixed window), monthly quotas, and Fail-Fast multi-tenant header isolation. It does not perform JWT/OIDC verification.
+
+## Minimal Quick Start
+
+Run with zero external dependencies (embedded pure-Go SQLite + in-memory rate limiter):
+
+```bash
+docker run --rm -p 8000:8000 \
+  -e API_KEY_HASH_SECRET="dev-hash-secret" \
+  -e ADMIN_API_KEY="dev-admin-secret" \
+  -e STORAGE_BACKEND="sqlite" \
+  -e SQLITE_PATH="/tmp/tollgate.db" \
+  -e PROXY_ROUTES='[{"prefix":"/billing","target":"http://billing-service:8000","scope":"billing:*","strip_prefix":true}]' \
+  ghcr.io/kanmon-hq/tollgate:latest
+```
+
+Minimal JSON route file (`ROUTES_CONFIG_FILE=./routes.json`):
+
+```json
+[
+  {
+    "prefix": "/billing",
+    "target": "http://billing-service:8000",
+    "scope": "billing:read",
+    "strip_prefix": true,
+    "path_rules": [
+      { "path": "/invoices/*", "method": "POST", "scope": "billing:write" }
+    ]
+  }
+]
+```
+
+## Core Documentation
+
+- [README.md](README.md): Overview, Quick Start, Kong/APISIX/AWS API Gateway comparison, all environment variables, API endpoints, and benchmark results.
+- [AGENTS.md](AGENTS.md): Token-efficient technical reference for coding agents (request pipeline, JSON route schema, complete env vars, storage/rate-limiter behavior matrix).
+- [Backend Integration Specification](docs/backend_integration.md): Downstream service integration, Tenant Key vs Service Key header resolution, and anti-spoofing rules.
+- [Storage & Rate Limiting Architecture](docs/storage_and_ratelimit_architecture.md): Selection guide for SQLite, DynamoDB, Cosmos DB, Firestore, and rate limiter backends.
+- [Shared Secret & Master Key Rotation Guide](docs/secret_rotation_guide.md): Zero-downtime rotation for `ADMIN_API_KEY` and handling of `API_KEY_HASH_SECRET`.
+- [AWS ECS Fargate Deployment Guide](docs/fargate_deployment_guide.md): Production container deployment reference on AWS ECS Fargate.
+- [Contract Testing & CI Guide](docs/contract_testing_and_ci.md): Multi-tenant security contract tests and Docker Compose E2E verification.
+- [Versioning & Compatibility Policy](docs/versioning_and_compatibility.md): API stability and compatibility guarantees.
+
+## Source Code Entry Points
+
+- [cmd/server/main.go](cmd/server/main.go): Main server entrypoint, backend wiring, and graceful shutdown.
+- [cmd/bench/main.go](cmd/bench/main.go): Built-in 1,000,000-request load testing tool.
+- [internal/config/config.go](internal/config/config.go): Environment variables and JSON routing configuration loader.
+- [internal/delivery/http/proxy_handler.go](internal/delivery/http/proxy_handler.go): Multi-target reverse proxy, scope resolution, and Fail-Fast tenant/service header enforcement.
+- [internal/usecase/verify_usecase.go](internal/usecase/verify_usecase.go): Key verification pipeline, zero-allocation `matchScope`, rate limit, and monthly quota checks.
+
+## Optional
+
+- [README.ja.md](README.ja.md): Japanese README.
+- [CHANGELOG.md](CHANGELOG.md): Release history.
+- [CONTRIBUTING.md](CONTRIBUTING.md): Contribution guidelines.
+- [SECURITY.md](SECURITY.md): Security policy and vulnerability reporting.
