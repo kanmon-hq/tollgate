@@ -8,7 +8,7 @@ Concise architectural and operational reference for coding agents working with o
 - **Runtime**: Pure Go (`go 1.27.1`, `CGO_ENABLED=0`), single static binary, MPL-2.0 license.
 - **Non-Goals**: Does **not** verify JWT/OAuth2/OIDC tokens. Pure API key authentication (`tlge-live-<32 hex chars>`, HMAC-SHA256 hashed at rest).
 - **HTTP Framework**: `net/http` (`ServeMux`) + Huma v2 (`v2.41.0`) for OpenAPI 3.1 & Scalar UI.
-- **CLI Flags**: `cmd/server` accepts **no CLI flags** (100% environment-variable + JSON config driven). `cmd/bench` accepts `-n`, `-c`, `-url`, `-key`.
+- **CLI Flags**: `cmd/server` accepts **no CLI flags** (100% environment-variable + JSON config driven). `cmd/bench` accepts `-n`, `-c`, `-warmup`, `-url`, `-key`, `-cache`, `-limiter` (`memory|redis|valkey|two-tier|dynamodb`), `-redis`, `-redis-db`, `-dynamodb`, `-dynamodb-table`.
 
 ## 2. Repository Layout
 

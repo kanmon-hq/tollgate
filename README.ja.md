@@ -336,10 +336,14 @@ Tollgate には 100 万リクエスト規模の組み込み負荷試験ツール
 # 1. 100 万リクエスト・インプロセス負荷試験（キャッシュ無効・SQLite :memory: + InMemoryRateLimiter）
 go run ./cmd/bench/main.go -n 1000000 -c 200
 
-# 2. 起動中の外部 Tollgate インスタンスに対する負荷試験
+# 2. インプロセス最速構成（キーキャッシュ有効・レートリミッター切替: memory | redis | valkey | two-tier | dynamodb）
+go run ./cmd/bench/main.go -cache -limiter=memory -warmup=1000 -n 100000 -c 200
+go run ./cmd/bench/main.go -cache -limiter=valkey -redis=redis://localhost:6379/0 -warmup=1000 -n 100000 -c 200
+
+# 3. 起動中の外部 Tollgate インスタンスに対する負荷試験
 go run ./cmd/bench/main.go -url http://localhost:8000/billing/test -key <RAW_KEY> -n 100000 -c 100
 
-# 3. Go マイクロベンチマーク（スコープ判定 & レートリミッターGC競合）
+# 4. Go マイクロベンチマーク（スコープ判定 & レートリミッターGC競合）
 go test -bench=. -benchmem -run=^$ ./internal/usecase ./internal/infrastructure/ratelimit
 ```
 

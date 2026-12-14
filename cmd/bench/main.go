@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"runtime"
 	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -17,34 +18,52 @@ import (
 	"github.com/kanmon-hq/tollgate/internal/config"
 	deliveryHttp "github.com/kanmon-hq/tollgate/internal/delivery/http"
 	"github.com/kanmon-hq/tollgate/internal/domain/entity"
+	"github.com/kanmon-hq/tollgate/internal/domain/repository"
+	"github.com/kanmon-hq/tollgate/internal/infrastructure/cache"
+	infraDynamo "github.com/kanmon-hq/tollgate/internal/infrastructure/dynamodb"
 	"github.com/kanmon-hq/tollgate/internal/infrastructure/ratelimit"
 	"github.com/kanmon-hq/tollgate/internal/infrastructure/sqlrepo"
 	"github.com/kanmon-hq/tollgate/internal/usecase"
+	"github.com/redis/go-redis/v9"
 )
 
 func main() {
 	var (
-		totalRequests int
-		concurrency   int
-		targetURL     string
-		rawKey        string
+		totalRequests    int
+		concurrency      int
+		warmupRequests   int
+		targetURL        string
+		rawKey           string
+		enableCache      bool
+		limiterBackend   string
+		redisAddr        string
+		redisDB          int
+		dynamodbEndpoint string
+		dynamodbTable    string
 	)
 
 	flag.IntVar(&totalRequests, "n", 1000000, "Total number of requests")
 	flag.IntVar(&concurrency, "c", 200, "Number of concurrent workers")
-	flag.StringVar(&targetURL, "url", "", "Target URL (e.g. http://localhost:8080/billing/test). If empty, runs in-memory benchmark")
+	flag.IntVar(&warmupRequests, "warmup", 0, "Number of warmup requests before measurement")
+	flag.StringVar(&targetURL, "url", "", "Target URL (e.g. http://localhost:8080/billing/test). If empty, runs in-process benchmark")
 	flag.StringVar(&rawKey, "key", "", "API Key for external target URL")
+	flag.BoolVar(&enableCache, "cache", false, "In-process mode: enable in-memory key cache (TTL 5m)")
+	flag.StringVar(&limiterBackend, "limiter", "memory", "In-process mode: rate limiter backend (memory|redis|valkey|two-tier|dynamodb)")
+	flag.StringVar(&redisAddr, "redis", "localhost:6379", "In-process mode: Redis/Valkey address or URL (for redis|valkey|two-tier)")
+	flag.IntVar(&redisDB, "redis-db", 0, "In-process mode: Redis/Valkey DB index (ignored when -redis is a URL)")
+	flag.StringVar(&dynamodbEndpoint, "dynamodb", "http://localhost:8000", "In-process mode: DynamoDB endpoint URL (for dynamodb limiter)")
+	flag.StringVar(&dynamodbTable, "dynamodb-table", "TollgateAPIKeys", "In-process mode: DynamoDB table name (for dynamodb limiter)")
 	flag.Parse()
 
 	fmt.Println("==========================================================")
-	fmt.Println("  Tollgate High-Throughput Load Test (1,000,000 Requests)")
+	fmt.Printf("  Tollgate High-Throughput Load Test (%d Requests)\n", totalRequests)
 	fmt.Println("==========================================================")
 
 	ctx := context.Background()
 	requestURL := targetURL
 	authKey := rawKey
 
-	// 外部 URL 未指定時は、超高速インプロセス構成を起動
+	// 外部 URL 未指定時はインプロセス構成を起動
 	if requestURL == "" {
 		// 1. 下流のモックバックエンドサーバー
 		backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -54,18 +73,26 @@ func main() {
 		}))
 		defer backend.Close()
 
-		// 2. Tollgate サーバーのセットアップ (SQLite :memory: + InMemory Limiter)
+		// 2. キーリポジトリのセットアップ (SQLite :memory: + 任意でインメモリキャッシュ)
 		sqliteRepo, err := sqlrepo.NewSQLiteRepository(ctx, ":memory:")
 		if err != nil {
 			log.Fatalf("failed to init sqlite repo: %v", err)
 		}
+		var repo repository.KeyRepository = sqliteRepo
+		if enableCache {
+			repo = cache.NewCachedKeyRepository(sqliteRepo, 5*time.Minute)
+		}
 
-		limiter := ratelimit.NewInMemoryRateLimiter(time.Minute)
-		defer limiter.Stop()
+		// 3. レートリミッターのセットアップ
+		limiter, cleanupLimiter, err := initBenchLimiter(ctx, limiterBackend, redisAddr, redisDB, dynamodbEndpoint, dynamodbTable)
+		if err != nil {
+			log.Fatalf("failed to init rate limiter (%s): %v", limiterBackend, err)
+		}
+		defer cleanupLimiter()
 
 		const benchHashSecret = "bench-api-key-hash-secret"
-		keyUsecase := usecase.NewKeyUsecase(sqliteRepo, benchHashSecret)
-		verifyUsecase := usecase.NewVerifyUsecase(sqliteRepo, limiter, benchHashSecret)
+		keyUsecase := usecase.NewKeyUsecase(repo, benchHashSecret)
+		verifyUsecase := usecase.NewVerifyUsecase(repo, limiter, benchHashSecret)
 
 		routes := []*config.RouteConfig{
 			{
@@ -84,15 +111,15 @@ func main() {
 		cfg := &config.Config{
 			AdminAPIKey: "bench-master-admin-key",
 		}
-		router := deliveryHttp.NewRouter(cfg, keyUsecase, verifyUsecase, sqliteRepo, proxyHandler)
+		router := deliveryHttp.NewRouter(cfg, keyUsecase, verifyUsecase, repo, proxyHandler)
 
 		ts := httptest.NewServer(router)
 		defer ts.Close()
 
 		// テスト用 API キー発行 (RPM 100,000,000)
 		keyOut, err := keyUsecase.CreateKey(ctx, entity.CreateKeyInput{
-			Name:         "1M Bench Key",
-			TenantID:     "tenant-bench-1m",
+			Name:         "Bench Key",
+			TenantID:     "tenant-bench",
 			ServiceID:    "bench-service",
 			Scopes:       []string{"bench:access"},
 			RateLimitRPM: 100000000,
@@ -104,12 +131,12 @@ func main() {
 
 		requestURL = ts.URL + "/bench/test"
 		authKey = keyOut.RawKey
-		fmt.Printf("[Mode] In-Process Gateway: %s\n", requestURL)
+		fmt.Printf("[Mode] In-Process Gateway: %s (cache=%v, limiter=%s)\n", requestURL, enableCache, limiterBackend)
 	} else {
 		fmt.Printf("[Mode] External Gateway: %s\n", requestURL)
 	}
 
-	fmt.Printf("[Config] Total Requests: %d, Concurrency: %d workers\n", totalRequests, concurrency)
+	fmt.Printf("[Config] Total Requests: %d, Concurrency: %d workers, Warmup: %d\n", totalRequests, concurrency, warmupRequests)
 	fmt.Println("----------------------------------------------------------")
 
 	client := &http.Client{
@@ -120,6 +147,10 @@ func main() {
 			DisableKeepAlives:   false,
 		},
 		Timeout: 5 * time.Second,
+	}
+
+	if warmupRequests > 0 {
+		runWarmup(ctx, client, requestURL, authKey, warmupRequests, min(concurrency, 50))
 	}
 
 	var (
@@ -231,10 +262,10 @@ func main() {
 
 	// サンプリングレイテンシ集計
 	sort.Slice(samples, func(i, j int) bool { return samples[i] < samples[j] })
-	var p50, p90, p99, min, max time.Duration
+	var p50, p90, p99, minLat, maxLat time.Duration
 	if len(samples) > 0 {
-		min = samples[0]
-		max = samples[len(samples)-1]
+		minLat = samples[0]
+		maxLat = samples[len(samples)-1]
 		p50 = samples[int(float64(len(samples))*0.50)]
 		p90 = samples[int(float64(len(samples))*0.90)]
 		p99 = samples[int(float64(len(samples))*0.99)]
@@ -243,7 +274,7 @@ func main() {
 	rps := float64(totalRequests) / elapsed.Seconds()
 
 	fmt.Println("\n==========================================================")
-	fmt.Println("  1,000,000 Requests Load Test Summary")
+	fmt.Printf("  Tollgate Load Test Summary (%d Requests)\n", totalRequests)
 	fmt.Println("==========================================================")
 	fmt.Printf("Total Requests:       %d\n", totalRequests)
 	fmt.Printf("Concurrency:          %d workers\n", concurrency)
@@ -252,13 +283,113 @@ func main() {
 	fmt.Printf("Success Rate (200):   %d (%.2f%%)\n", successCount, float64(successCount)/float64(totalRequests)*100)
 	fmt.Printf("Failure Count:        %d\n", failCount)
 	fmt.Println("----------------------------------------------------------")
-	fmt.Printf("Latency Min:          %v\n", min)
+	fmt.Printf("Latency Min:          %v\n", minLat)
 	fmt.Printf("Latency p50:          %v\n", p50)
 	fmt.Printf("Latency p90:          %v\n", p90)
 	fmt.Printf("Latency p99:          %v\n", p99)
-	fmt.Printf("Latency Max:          %v\n", max)
+	fmt.Printf("Latency Max:          %v\n", maxLat)
 	fmt.Println("----------------------------------------------------------")
 	fmt.Printf("Goroutines (Before):  %d -> (After): %d\n", goroutinesBefore, goroutinesAfter)
 	fmt.Printf("Memory Alloc (MB):    %.2f MB -> %.2f MB\n", float64(memBefore.Alloc)/(1024*1024), float64(memAfter.Alloc)/(1024*1024))
 	fmt.Println("==========================================================")
+}
+
+func runWarmup(ctx context.Context, client *http.Client, requestURL, authKey string, count, workers int) {
+	if workers <= 0 {
+		workers = 1
+	}
+	ch := make(chan struct{}, count)
+	for i := 0; i < count; i++ {
+		ch <- struct{}{}
+	}
+	close(ch)
+
+	var wg sync.WaitGroup
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range ch {
+				req, _ := http.NewRequestWithContext(ctx, "GET", requestURL, nil)
+				if authKey != "" {
+					req.Header.Set("Authorization", "Bearer "+authKey)
+				}
+				resp, err := client.Do(req)
+				if err == nil {
+					_, _ = io.Copy(io.Discard, resp.Body)
+					_ = resp.Body.Close()
+				}
+			}
+		}()
+	}
+	wg.Wait()
+}
+
+func initBenchLimiter(
+	ctx context.Context,
+	backend, redisAddr string,
+	redisDB int,
+	dynamodbEndpoint, dynamodbTable string,
+) (repository.RateLimiter, func(), error) {
+	mode := strings.ToLower(strings.TrimSpace(backend))
+	switch mode {
+	case "", "memory":
+		lim := ratelimit.NewInMemoryRateLimiter(time.Minute)
+		return lim, lim.Stop, nil
+
+	case "redis", "valkey":
+		rc, err := newBenchRedisClient(ctx, redisAddr, redisDB)
+		if err != nil {
+			return nil, nil, err
+		}
+		return ratelimit.NewRedisRateLimiter(rc, time.Minute), func() { _ = rc.Close() }, nil
+
+	case "two-tier", "two_tier", "tiered":
+		rc, err := newBenchRedisClient(ctx, redisAddr, redisDB)
+		if err != nil {
+			return nil, nil, err
+		}
+		l1 := ratelimit.NewInMemoryRateLimiter(time.Minute)
+		l2 := ratelimit.NewRedisRateLimiter(rc, time.Minute)
+		lim := ratelimit.NewTwoTierRateLimiter(l1, l2)
+		return lim, func() {
+			lim.Stop()
+			_ = rc.Close()
+		}, nil
+
+	case "dynamodb":
+		client, err := infraDynamo.NewClient(ctx, infraDynamo.ClientOptions{
+			Region:   "ap-northeast-1",
+			Endpoint: dynamodbEndpoint,
+		})
+		if err != nil {
+			return nil, nil, err
+		}
+		return ratelimit.NewDynamoDBRateLimiter(client, dynamodbTable), func() {}, nil
+
+	default:
+		return nil, nil, fmt.Errorf("unsupported limiter backend %q (expected: memory, redis, valkey, two-tier, dynamodb)", backend)
+	}
+}
+
+func newBenchRedisClient(ctx context.Context, addr string, db int) (*redis.Client, error) {
+	var opts *redis.Options
+	if strings.HasPrefix(addr, "redis://") || strings.HasPrefix(addr, "rediss://") {
+		parsed, err := redis.ParseURL(addr)
+		if err != nil {
+			return nil, fmt.Errorf("parse redis url: %w", err)
+		}
+		opts = parsed
+	} else {
+		opts = &redis.Options{
+			Addr: addr,
+			DB:   db,
+		}
+	}
+	client := redis.NewClient(opts)
+	if err := client.Ping(ctx).Err(); err != nil {
+		_ = client.Close()
+		return nil, fmt.Errorf("ping redis/valkey (%s): %w", opts.Addr, err)
+	}
+	return client, nil
 }

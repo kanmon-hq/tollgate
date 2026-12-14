@@ -336,10 +336,14 @@ Tollgate ships with an integrated load generator (`cmd/bench`) and Go microbench
 # 1. Run 1,000,000-request in-process load test (SQLite :memory: + InMemoryRateLimiter, cache disabled)
 go run ./cmd/bench/main.go -n 1000000 -c 200
 
-# 2. Benchmark an external running Tollgate instance
+# 2. Run in-process with key cache enabled and custom rate limiter (memory | redis | valkey | two-tier | dynamodb)
+go run ./cmd/bench/main.go -cache -limiter=memory -warmup=1000 -n 100000 -c 200
+go run ./cmd/bench/main.go -cache -limiter=valkey -redis=redis://localhost:6379/0 -warmup=1000 -n 100000 -c 200
+
+# 3. Benchmark an external running Tollgate instance
 go run ./cmd/bench/main.go -url http://localhost:8000/billing/test -key <RAW_KEY> -n 100000 -c 100
 
-# 3. Run Go microbenchmarks (scope matching & rate-limiter cleanup contention)
+# 4. Run Go microbenchmarks (scope matching & rate-limiter cleanup contention)
 go test -bench=. -benchmem -run=^$ ./internal/usecase ./internal/infrastructure/ratelimit
 ```
 
