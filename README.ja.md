@@ -355,7 +355,7 @@ go test -bench=. -benchmem -run=^$ ./internal/usecase ./internal/infrastructure/
 - [AWS ECS Fargate デプロイメントガイド](docs/ja/fargate_deployment_guide.md) ([English](docs/fargate_deployment_guide.md))
 - [契約テスト & CI 自動化ガイド](docs/ja/contract_testing_and_ci.md) ([English](docs/contract_testing_and_ci.md))
 - [バージョン固定 & 互換性規約](docs/ja/versioning_and_compatibility.md) ([English](docs/versioning_and_compatibility.md))
-- [コントリビューションガイド](CONTRIBUTING.md) · [セキュリティポリシー](SECURITY.md)
+- [コントリビューションガイド](CONTRIBUTING.ja.md) ([English](CONTRIBUTING.md)) · [セキュリティポリシー](SECURITY.md)
 
 ---
 

@@ -1,97 +1,109 @@
-# Tollgate コントリビューションガイド (Contributing Guide)
+# Contributing to Tollgate
 
-Tollgate への貢献をご検討いただきありがとうございます！  
-バグ報告、機能提案、ドキュメントの改善、プルリクエストなど、あらゆるコントリビューションを歓迎します。
+**English** | [日本語](CONTRIBUTING.ja.md)
 
-本ガイドラインでは、Tollgate プロジェクトへの参加および開発をスムーズに進めるための手順とルールを定めています。
+Thank you for considering contributing to **Tollgate**!  
+Bug reports, feature proposals, documentation improvements, and pull requests are all welcome.
 
----
-
-## 目次
-
-1. [行動規範 (Code of Conduct)](#行動規範-code-of-conduct)
-2. [開発ワークフロー](#開発ワークフロー)
-3. [ローカル開発環境のセットアップ](#ローカル開発環境のセットアップ)
-4. [アーキテクチャと設計原則](#アーキテクチャと設計原則)
-5. [コーディング規約](#コーディング規約)
-6. [テスト規約](#テスト規約)
-7. [プルリクエスト (PR) チェックリスト](#プルリクエスト-pr-チェックリスト)
+This guide outlines the workflow, setup steps, and engineering standards for contributing to the project.
 
 ---
 
-## 行動規範 (Code of Conduct)
+## Table of Contents
 
-すべての参加者が安全かつ敬意を持ってコラボレーションできるよう、オープンで歓迎されるコミュニティの維持に努めてください。相手を尊重した建設的なフィードバックと対話を心がけてください。
+1. [Code of Conduct](#code-of-conduct)
+2. [Development Workflow](#development-workflow)
+3. [Local Development Setup](#local-development-setup)
+4. [Architecture & Design Principles](#architecture--design-principles)
+5. [Coding Standards](#coding-standards)
+6. [Testing Guidelines](#testing-guidelines)
+7. [Pull Request Checklist](#pull-request-checklist)
 
 ---
 
-## 開発ワークフロー
+## Code of Conduct
 
-### 1. Issue の作成  
+Please help maintain an open, welcoming, and respectful community for all participants. Provide constructive feedback and communicate respectfully in all discussions and reviews. See [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) for details.
 
-- バグの報告や新機能の提案を行う場合は、まず [GitHub Issues](https://github.com/kanmon-hq/tollgate/issues) を作成してください。
-- 既存の Issue や PR で類似の議論がないか事前に確認してください。
+---
 
-### 2. ブランチ戦略  
+## Development Workflow
 
-- `main` ブランチから作業用ブランチを作成してください。
-- ブランチ名は以下のプレフィックスを使用してください：
-  - `feature/<機能名>`: 新機能の追加
-  - `fix/<バグ内容>`: バグ修正
-  - `docs/<ドキュメント名>`: ドキュメント修正
-  - `refactor/<リファクタ内容>`: 振る舞いを変えないコード整理
+### 1. Open an Issue
+
+- Before reporting a bug or proposing a new feature, please open a [GitHub Issue](https://github.com/kanmon-hq/tollgate/issues).
+- Check existing issues and pull requests first to avoid duplicates.
+
+### 2. Branching Strategy
+
+- Create a working branch from `main`.
+- Use one of the following branch prefixes:
+  - `feature/<name>`: New features
+  - `fix/<description>`: Bug fixes
+  - `docs/<topic>`: Documentation updates
+  - `refactor/<topic>`: Code refactoring without behavioral changes
 
 ```bash
 git checkout -b feature/dynamic-route-reload
 ```
 
-### 3. コミットメッセージ規約  
+### 3. Commit Message Convention
 
-コミットメッセージには [Conventional Commits](https://www.conventionalcommits.org/) 形式を採用しています。
+We follow [Conventional Commits](https://www.conventionalcommits.org/):
 
-形式: `<type>(<scope>): <description>`
+Format: `<type>(<scope>): <description>`
 
-| Type | 説明 | 例 |
-| --- | --- | --- |
-| `feat` | 新機能の追加 | `feat(proxy): add support for websocket upgrade` |
-| `fix` | バグ修正 | `fix(dynamodb): omit empty tenant_id to prevent gsi validation error` |
-| `docs` | ドキュメントの変更 | `docs(readme): update health check endpoints to livez/readyz` |
-| `test` | テストの追加・修正 | `test(ratelimit): add concurrent request benchmark` |
-| `refactor`| リファクタリング | `refactor(usecase): streamline key verification logic` |
-| `chore` | ビルド設定や補助ツールの変更 | `chore(deps): update aws-sdk-go-v2 to v1.36.3` |
+| Type | Description | Example |
+| :--- | :--- | :--- |
+| `feat` | New feature | `feat(proxy): add support for custom header rules` |
+| `fix` | Bug fix | `fix(dynamodb): omit empty tenant_id to prevent gsi validation error` |
+| `docs` | Documentation changes | `docs(readme): update health check endpoints to livez/readyz` |
+| `test` | Adding or updating tests | `test(ratelimit): add concurrent request benchmark` |
+| `refactor` | Code refactoring | `refactor(usecase): streamline key verification logic` |
+| `chore` | Build config, CI, or dependency updates | `chore(deps): update aws-sdk-go-v2` |
 
 ---
 
-## ローカル開発環境のセットアップ
+## Local Development Setup
 
-### 前提ツール  
+### Prerequisites
 
-- **Go**: 1.27+ (推奨)
-- **Docker** または **nerdctl** (コンテナランタイム)
+- **Go**: `1.27+`
+- **Docker** or **nerdctl** (optional; only required for DynamoDB / Redis / Valkey / E2E tests)
 - **Git**
 
-### 手順
+### Quick Local Setup (SQLite — Zero External Containers)
 
 ```bash
-# 1. リポジトリのクローン
+# 1. Clone the repository
 git clone https://github.com/kanmon-hq/tollgate.git
 cd tollgate
 
-# 2. 依存関係のダウンロード
+# 2. Download dependencies
 go mod download
 
-# 3. 開発用インフラ (DynamoDB Local & Admin) の起動
-nerdctl compose --profile database up -d dynamodb dynamodb-init dynamodb-admin
-# (Docker Compose の場合: docker compose --profile database up -d dynamodb dynamodb-init dynamodb-admin)
-
-# 4. 環境変数の設定
-cp .env.example .env
-
-# 5. ローカルサーバー起動
-go run cmd/server/main.go
+# 3. Run locally with embedded pure-Go SQLite
+export API_KEY_HASH_SECRET="local-dev-hash-secret"
+export ADMIN_API_KEY="admin-secret-key-for-local-dev"
+export STORAGE_BACKEND="sqlite"
+go run ./cmd/server/main.go
 ```
 
-サーバーが起動したら、別ターミナルでヘルスチェックを確認します：  
+### Local Setup with DynamoDB Local
+
+```bash
+# 1. Prepare environment file
+cp .env.example .env
+
+# 2. Start DynamoDB Local and Admin UI
+docker compose --profile dynamodb --profile dynamodb-admin up -d dynamodb dynamodb-init dynamodb-admin
+# (Or with nerdctl: nerdctl compose --profile dynamodb --profile dynamodb-admin up -d dynamodb dynamodb-init dynamodb-admin)
+
+# 3. Start the server (or use `mise exec -- go run ./cmd/server/main.go` to load .env automatically)
+go run ./cmd/server/main.go
+```
+
+Verify health probes in another terminal:
 
 ```bash
 curl -i http://localhost:8000/livez
@@ -100,77 +112,81 @@ curl -i http://localhost:8000/readyz
 
 ---
 
-## アーキテクチャと設計原則
+## Architecture & Design Principles
 
-Tollgate は Clean Architecture に着想を得たレイヤード構造を採用しています。依存関係は常に内側（Domain）に向かって単一方向に保ってください。
+Tollgate follows a Clean Architecture-inspired layered structure. Dependencies must always point inward toward `domain`:
 
 ```text
 internal/
-├── domain/            # ビジネスルール・エンティティ・リポジトリ IF (外部依存なし)
-├── usecase/           # アプリケーションユースケース (ビジネスフロー)
-├── infrastructure/    # 外部通信 (DynamoDB SDK, Prometheus, メモリキャッシュ)
-└── delivery/http/     # HTTP ハンドラー, Huma v2 ルーティング, リバースプロキシ
+├── config/            # Environment variable & JSON route configuration loader
+├── domain/            # Business entities & repository interfaces (zero external dependencies)
+├── usecase/           # Application use cases (key lifecycle, verification, quota/rate checks)
+├── infrastructure/    # Storage (SQLite, DynamoDB, Cosmos DB, Firestore), rate limiters, cache, Prometheus
+└── delivery/http/     # HTTP handlers, Huma v2 router, multi-target reverse proxy
 ```
 
-### コア設計・セキュリティ方針
+### Core Security & Design Invariants
 
-開発時は以下のセキュリティおよび設計方針を厳守してください：
+All contributions must uphold the following invariants:
 
-1. **Fail-Fast 原則（コンフリクト即時遮断）**:
-   - リバースプロキシでのテナント解決において、クライアントが指定した `X-Tenant-ID` と API キーに設定された `tenant_id` に不一致（コンフリクト）がある場合、**暗黙的に上書きしてはならない**。なりすまし防止および設定ミスの即時検知のため、`403 Forbidden` で即座にリクエストを拒絶すること。
-2. **ハードコードされたシークレットの排除**:
-   - API キー、認証トークン、マスター管理者シークレット等の認証情報において、コード内にデフォルト値をフォールバックとしてハードコードしてはならない。環境変数未設定時は明示的な認証無効化または起動時エラー（Fail-Fast）とすること。
-3. **DynamoDB スパースインデックスの遵守**:
-   - DynamoDB の GSI キー属性には空文字列（`""`）を格納できない。サービスキーのようにオプショナルなキー属性は、構造体タグに `dynamodbav:",omitempty"` を指定し、属性そのものを省略すること。
-4. **平文 API キーの非保持**:
-   - データベースには SHA-256 ダイジェスト（`KEY#<hash>`）のみを保存する。平文キーは生成時・ローテーション時のレスポンス以外で永続化・ログ出力してはならない。
-5. **クラウドネイティブ・プローブ体系**:
-   - プロセスの死活監視には `/livez`、外部依存（DynamoDB）を含めた準備状態監視には `/readyz`、総合疎通には `/healthz` を使用すること。
-
----
-
-## コーディング規約
-
-- **フォーマット**: すべての Go コードは `gofmt` (または `goimports`) でフォーマットしてください。
-- **静的解析**: コミット前に `go vet ./...` を実行し、静的解析警告がないことを確認してください。
-- **エラーハンドリング**:
-  - エラーを無視せず、呼び出し元にラップして返却してください（`fmt.Errorf("...: %w", err)`）。
-  - ログ出力時は過剰なスタックトレースや機密情報（API キー、認証情報等）を出力しないよう注意してください。
-- **コンテキスト**: I/O 操作を伴う関数には必ず第 1 引数に `context.Context` を渡し、タイムアウトやキャンセレーションを適切にハンドリングしてください。
+1. **Fail-Fast Header Conflict Rejection**:
+   - During tenant/service resolution in the reverse proxy, if client-supplied `X-Tenant-ID` or `X-Service-ID` conflicts with the API key's bound attributes, **never silently overwrite it**. Reject immediately with `403 Forbidden` to prevent spoofing and surface misconfigurations early.
+2. **No Hardcoded Secret Fallbacks**:
+   - Never hardcode default fallback values for `API_KEY_HASH_SECRET`, `ADMIN_API_KEY`, or other credentials in code. Missing secrets must fail fast at startup or explicitly deny authentication.
+3. **DynamoDB Sparse Index Compliance**:
+   - DynamoDB GSI key attributes cannot store empty strings (`""`). Optional key attributes (such as `tenant_id` on service keys) must use `dynamodbav:",omitempty"` so empty attributes are omitted.
+4. **Never Persist or Log Plaintext API Keys**:
+   - Only HMAC-SHA256 digests (`KEY#<hash>`) are stored in the database. Plaintext keys (`tlge-live-...`) must only be returned once upon creation or rotation and never written to logs or storage.
+5. **Cloud-Native Health Probes**:
+   - Use `/livez` for process liveness (no external dependency checks), `/readyz` for storage connectivity readiness, and `/healthz` for combined status.
 
 ---
 
-## テスト規約
+## Coding Standards
 
-Tollgate では高い品質と信頼性を保つため、機能追加・バグ修正には必ず対応する単体テスト（ユニットテスト）を同梱してください。
+- **Formatting**: Format all Go code with `gofmt` (or `goimports`).
+- **Static Analysis**: Run `go vet ./...` before committing and ensure zero warnings.
+- **Error Handling**:
+  - Do not ignore errors; wrap errors with context (`fmt.Errorf("...: %w", err)`).
+  - Never log sensitive values (plaintext API keys, admin tokens, or hash secrets).
+- **Context Propagation**: Pass `context.Context` as the first parameter to all I/O functions and respect cancellation/timeouts.
+
+---
+
+## Testing Guidelines
+
+Every new feature or bug fix must include corresponding unit or contract tests.
 
 ```bash
-# 全テスト実行
+# Run all tests (unit + in-memory contract tests)
 go test -v ./...
 
-# キャッシュを無視して全テスト実行
+# Run without test cache
 go test -v -count=1 ./...
 
-# データ競合 (Race Condition) の検出
+# Run with race detector
 go test -race ./...
+
+# Run microbenchmarks
+go test -bench=. -benchmem -run=^$ ./internal/usecase ./internal/infrastructure/ratelimit
 ```
 
-- インターフェースを利用したモック（`repository.KeyRepository` 等）を活用し、外部 DB なしで単体テストが高速に実行できるように設計してください。
-- カバレッジの低下を防ぎ、エッジケース（境界値、空文字、無効な入力、認証失敗、レート制限超過等）のテストケースを網羅してください。
+- Use repository interfaces (`repository.KeyRepository`, `repository.RateLimiter`) or in-memory SQLite (`:memory:`) so unit and contract tests run fast without external databases.
+- Cover edge cases thoroughly: boundary values, empty inputs, invalid/expired/revoked keys, header conflicts, and rate-limit/quota exhaustion.
 
 ---
 
-## プルリクエスト (PR) チェックリスト
+## Pull Request Checklist
 
-PR を提出する前に、以下の項目を確認してください：
+Before opening a pull request, verify the following:
 
-- [ ] 最新の `main` ブランチを取り込んでいるか（`git rebase main` または `git merge main`）
-- [ ] すべてのテストが成功するか（`go test -v ./...`）
-- [ ] レースコンディション検出を通過するか（`go test -race ./...`）
-- [ ] `go vet ./...` でエラーや警告が出ないか
-- [ ] `gofmt` でコードがフォーマットされているか
-- [ ] 新機能・修正内容に対するテストコードが含まれているか
-- [ ] コミットメッセージが Conventional Commits 規約に準拠しているか
-- [ ] 必要に応じて `README.md` や `docs/` のドキュメントを更新しているか
+- [ ] Rebased on or merged with the latest `main` branch
+- [ ] All tests pass (`go test -v ./...`)
+- [ ] Race detector passes (`go test -race ./...`)
+- [ ] `go vet ./...` reports no errors or warnings
+- [ ] All Go files are formatted with `gofmt`
+- [ ] Tests are included for new functionality or bug fixes
+- [ ] Commit messages follow Conventional Commits
+- [ ] Documentation (`README.md`, `README.ja.md`, `AGENTS.md`, `docs/`) is updated if behavior or configuration changed
 
-PR が作成されると、メンテナーによるコードレビューが行われます。建設的なディスカッションを通じて、より良いコードに仕上げていきましょう！
+Once opened, maintainers will review your PR. We look forward to collaborating with you!
