@@ -2,6 +2,11 @@ package usecase
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
+	"hash"
+	"strings"
 	"sync"
 	"time"
 
@@ -19,6 +24,7 @@ type VerifyUsecase struct {
 	repo        repository.KeyRepository
 	limiter     repository.RateLimiter
 	hashSecret  string
+	hmacPool    sync.Pool
 	lastUsedMap sync.Map // keyHash -> time.Time (1分以内の重複更新をスロットリング)
 	updateChan  chan updateLastUsedJob
 }
@@ -31,12 +37,35 @@ func NewVerifyUsecase(repo repository.KeyRepository, limiter repository.RateLimi
 		updateChan: make(chan updateLastUsedJob, 4096),
 	}
 
+	if strings.TrimSpace(hashSecret) != "" {
+		secretBytes := []byte(hashSecret)
+		u.hmacPool.New = func() any {
+			return hmac.New(sha256.New, secretBytes)
+		}
+	}
+
 	// ワーカプールを起動 (例えば10並列)
 	for i := 0; i < 10; i++ {
 		go u.lastUsedWorker()
 	}
 
 	return u
+}
+
+func (u *VerifyUsecase) hashKey(rawKey string) (string, error) {
+	if u.hmacPool.New == nil {
+		return HashKey(rawKey, u.hashSecret)
+	}
+	mac := u.hmacPool.Get().(hash.Hash)
+	mac.Reset()
+	_, _ = mac.Write([]byte(rawKey))
+	var sum [sha256.Size]byte
+	mac.Sum(sum[:0])
+	u.hmacPool.Put(mac)
+
+	var hexBuf [sha256.Size * 2]byte
+	hex.Encode(hexBuf[:], sum[:])
+	return string(hexBuf[:]), nil
 }
 
 func (u *VerifyUsecase) lastUsedWorker() {
@@ -75,7 +104,7 @@ func (u *VerifyUsecase) VerifyKey(ctx context.Context, input entity.VerifyKeyInp
 		metrics.VerificationDuration.WithLabelValues("global").Observe(time.Since(start).Seconds())
 	}()
 
-	keyHash, err := HashKey(input.RawKey, u.hashSecret)
+	keyHash, err := u.hashKey(input.RawKey)
 	if err != nil {
 		metrics.VerificationsTotal.WithLabelValues("unknown", "rejected", "config_error").Inc()
 		return nil, err
@@ -104,7 +133,7 @@ func (u *VerifyUsecase) VerifyKey(ctx context.Context, input entity.VerifyKeyInp
 	}
 
 	// 1. 有効期限 (TTL) チェック
-	nowUnix := time.Now().Unix()
+	nowUnix := start.Unix()
 	if key.ExpiresAt != nil && *key.ExpiresAt < nowUnix {
 		metrics.VerificationsTotal.WithLabelValues(tenantLabel, "rejected", "expired").Inc()
 		return &entity.VerifyKeyOutput{
@@ -118,7 +147,7 @@ func (u *VerifyUsecase) VerifyKey(ctx context.Context, input entity.VerifyKeyInp
 
 	// 2. ローテーション猶予期間チェック
 	if key.Status == entity.StatusRotating && key.Rotation != nil {
-		if time.Now().After(key.Rotation.GracePeriodExpiresAt) {
+		if start.After(key.Rotation.GracePeriodExpiresAt) {
 			metrics.VerificationsTotal.WithLabelValues(tenantLabel, "rejected", "rotation_expired").Inc()
 			return &entity.VerifyKeyOutput{
 				Valid:     false,
@@ -181,9 +210,9 @@ func (u *VerifyUsecase) VerifyKey(ctx context.Context, input entity.VerifyKeyInp
 	}
 
 	// 6. 月間クォータ判定 & Atomic カウントインクリメント
-	currentMonth := time.Now().UTC().Format("2006-01")
 	var remainingQuota int64 = -1 // -1 は無制限
 	if key.MonthlyQuota > 0 {
+		currentMonth := start.UTC().Format("2006-01")
 		if key.CurrentMonth == currentMonth && key.CurrentMonthUsage >= key.MonthlyQuota {
 			metrics.VerificationsTotal.WithLabelValues(tenantLabel, "rejected", "quota_exceeded").Inc()
 			metrics.RateLimitExceededTotal.WithLabelValues(tenantLabel, key.KeyPrefix).Inc()
@@ -211,7 +240,7 @@ func (u *VerifyUsecase) VerifyKey(ctx context.Context, input entity.VerifyKeyInp
 	}
 
 	// 7. 最終利用日時の非同期更新 (1分以内の連続リクエストはスロットリング)
-	u.recordLastUsed(keyHash)
+	u.recordLastUsed(keyHash, start)
 
 	metrics.VerificationsTotal.WithLabelValues(tenantLabel, "allowed", "success").Inc()
 
@@ -230,8 +259,8 @@ func (u *VerifyUsecase) VerifyKey(ctx context.Context, input entity.VerifyKeyInp
 }
 
 // recordLastUsed は同一キーに対する最終利用時刻の更新頻度を1分間に最大1回へスロットリングする
-func (u *VerifyUsecase) recordLastUsed(keyHash string) {
-	now := time.Now().UTC()
+func (u *VerifyUsecase) recordLastUsed(keyHash string, now time.Time) {
+	now = now.UTC()
 	if val, ok := u.lastUsedMap.Load(keyHash); ok {
 		if lastTime, ok := val.(time.Time); ok && now.Sub(lastTime) < time.Minute {
 			return // 直近1分以内に更新済み

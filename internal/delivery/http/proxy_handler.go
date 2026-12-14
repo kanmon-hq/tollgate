@@ -7,11 +7,13 @@ import (
 	"net"
 	"net/http"
 	"net/http/httputil"
+	"net/textproto"
 	"net/url"
 	"os"
 	"path"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -70,6 +72,7 @@ type MultiTargetProxy struct {
 	defaultTarget          *url.URL
 	verifyUsecase          *usecase.VerifyUsecase
 	defaultRequireTenantID bool
+	userContextHeaders     []string
 }
 
 // ProxyOption は MultiTargetProxy の挙動をカスタマイズするオプション関数
@@ -98,6 +101,32 @@ func writeJSONError(w http.ResponseWriter, status int, errCode, message, reason 
 	})
 }
 
+// bytesBufferPool は httputil.ReverseProxy のレスポンス転送バッファを再利用するプール
+type bytesBufferPool struct {
+	pool sync.Pool
+}
+
+func newBytesBufferPool(size int) *bytesBufferPool {
+	return &bytesBufferPool{
+		pool: sync.Pool{
+			New: func() any {
+				b := make([]byte, size)
+				return &b
+			},
+		},
+	}
+}
+
+func (p *bytesBufferPool) Get() []byte {
+	return *(p.pool.Get().(*[]byte))
+}
+
+func (p *bytesBufferPool) Put(b []byte) {
+	p.pool.Put(&b)
+}
+
+var proxyBufferPool = newBytesBufferPool(32 * 1024)
+
 // gatewayTransport はリバースプロキシ専用にチューニングされた HTTP トランスポート
 // アイドルコネクションプールを拡大し、高並行リクエスト時の TIME_WAIT 頻発とコネクション枯渇を防止する
 var gatewayTransport = &http.Transport{
@@ -107,8 +136,8 @@ var gatewayTransport = &http.Transport{
 		KeepAlive: 30 * time.Second,
 	}).DialContext,
 	ForceAttemptHTTP2:     true,
-	MaxIdleConns:          1024,
-	MaxIdleConnsPerHost:   100,
+	MaxIdleConns:          2048,
+	MaxIdleConnsPerHost:   1024,
 	IdleConnTimeout:       90 * time.Second,
 	TLSHandshakeTimeout:   10 * time.Second,
 	ExpectContinueTimeout: 1 * time.Second,
@@ -119,6 +148,7 @@ var gatewayTransport = &http.Transport{
 func createSingleProxy(target *url.URL, prefix string, stripPrefix bool) *httputil.ReverseProxy {
 	proxy := httputil.NewSingleHostReverseProxy(target)
 	proxy.Transport = gatewayTransport
+	proxy.BufferPool = proxyBufferPool
 	originalDirector := proxy.Director
 
 	proxy.Director = func(req *http.Request) {
@@ -197,12 +227,19 @@ func NewMultiTargetProxy(routes []*RouteConfig, defaultTargetURL string, verifyU
 		defProxy = createSingleProxy(dt, "", false)
 	}
 
+	rawHeaders := getUserContextHeaders()
+	canonicalHeaders := make([]string, 0, len(rawHeaders))
+	for _, h := range rawHeaders {
+		canonicalHeaders = append(canonicalHeaders, textproto.CanonicalMIMEHeaderKey(h))
+	}
+
 	m := &MultiTargetProxy{
 		routes:                 entries,
 		defaultProxy:           defProxy,
 		defaultTarget:          defTarget,
 		verifyUsecase:          verifyUsecase,
 		defaultRequireTenantID: true,
+		userContextHeaders:     canonicalHeaders,
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -449,8 +486,8 @@ func (m *MultiTargetProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		resolvedTenantID = verifyOut.TenantID
 
 		// 要件 T-2: テナントキー経由の場合、なりすまし防止のためユーザーコンテキストヘッダーを強制除去 (Strip)
-		for _, h := range getUserContextHeaders() {
-			r.Header.Del(h)
+		for _, h := range m.userContextHeaders {
+			delete(r.Header, h)
 		}
 	} else {
 		// 【サービスキー (動的マルチテナント / サービス間連携)】

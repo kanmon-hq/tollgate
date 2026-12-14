@@ -738,3 +738,63 @@ func TestMultiTargetProxy_RequireTenantIDOption(t *testing.T) {
 	})
 }
 
+func TestMultiTargetProxy_TransportPoolAndCustomUserContextHeaders(t *testing.T) {
+	if gatewayTransport.MaxIdleConnsPerHost < 1024 {
+		t.Errorf("expected gatewayTransport.MaxIdleConnsPerHost >= 1024, got %d", gatewayTransport.MaxIdleConnsPerHost)
+	}
+	if gatewayTransport.MaxIdleConns < 2048 {
+		t.Errorf("expected gatewayTransport.MaxIdleConns >= 2048, got %d", gatewayTransport.MaxIdleConns)
+	}
+
+	t.Setenv("USER_CONTEXT_HEADERS", "X-Custom-User, X-Custom-Sig")
+
+	var receivedHeaders http.Header
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		receivedHeaders = r.Header.Clone()
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(backend.Close)
+
+	routes := []*RouteConfig{
+		{Prefix: "/api", Target: backend.URL, Scope: "api:*", StripPrefix: true},
+	}
+	proxy, repo := setupTestMultiProxy(t, routes, nil)
+
+	if len(proxy.routes) == 0 || proxy.routes[0].proxy.BufferPool == nil {
+		t.Fatalf("expected reverse proxy BufferPool to be configured")
+	}
+
+	tenantKey := "tlge-live-customhdr1234567890abcd"
+	repo.keys[mustHashKey(t, tenantKey)] = &entity.APIKey{
+		KeyID:        "key-custom-hdr",
+		KeyPrefix:    "tlge-live-cust",
+		TenantID:     "tenant-custom",
+		ServiceID:    "svc-custom",
+		Scopes:       []string{"api:*"},
+		Status:       entity.StatusActive,
+		IsActive:     true,
+		RateLimitRPM: 1000,
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/api/check", nil)
+	req.Header.Set("Authorization", "Bearer "+tenantKey)
+	req.Header.Set("X-Custom-User", "spoofed-user")
+	req.Header.Set("X-Custom-Sig", "spoofed-sig")
+	req.Header.Set("X-Allowed-Header", "keep-me")
+	rec := httptest.NewRecorder()
+	proxy.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK, got %d", rec.Code)
+	}
+	if got := receivedHeaders.Get("X-Custom-User"); got != "" {
+		t.Errorf("expected X-Custom-User to be stripped, got %q", got)
+	}
+	if got := receivedHeaders.Get("X-Custom-Sig"); got != "" {
+		t.Errorf("expected X-Custom-Sig to be stripped, got %q", got)
+	}
+	if got := receivedHeaders.Get("X-Allowed-Header"); got != "keep-me" {
+		t.Errorf("expected X-Allowed-Header to be preserved, got %q", got)
+	}
+}
+
