@@ -19,7 +19,7 @@ func NewRouter(cfg *config.Config, keyUsecase *usecase.KeyUsecase, verifyUsecase
 
 	// 1. Huma v2 OpenAPI 3.1 設定
 	humaConfig := huma.DefaultConfig("Tollgate", "1.0.0")
-	humaConfig.DocsPath = cfg.DocsPath       // 未指定(空文字)の場合はドキュメント UI が無効化される
+	humaConfig.DocsPath = cfg.DocsPath                // 未指定(空文字)の場合はドキュメント UI が無効化される
 	humaConfig.DocsRenderer = huma.DocsRendererScalar // Stoplight Elements → Scalar に切り替え
 
 	if cfg.OpenAPIPath != "" {
@@ -46,7 +46,6 @@ func NewRouter(cfg *config.Config, keyUsecase *usecase.KeyUsecase, verifyUsecase
 		Scheme:      "bearer",
 		Description: "Client API Key via Authorization: Bearer <API_KEY>",
 	}
-
 
 	api := humago.New(mux, humaConfig)
 
