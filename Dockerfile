@@ -22,9 +22,16 @@ FROM alpine:3.25
 WORKDIR /app
 
 RUN apk upgrade --no-cache \
-  && apk add --no-cache ca-certificates tzdata
+  && apk add --no-cache ca-certificates tzdata \
+  && addgroup -S appgroup \
+  && adduser -S appuser -G appgroup \
+  && mkdir -p /data \
+  && chown -R appuser:appgroup /app /data
 
 COPY --from=builder /app/tollgate /app/tollgate
+RUN chown appuser:appgroup /app/tollgate
+
+USER appuser
 
 ENV PORT=8000
 
