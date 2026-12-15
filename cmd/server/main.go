@@ -187,7 +187,8 @@ func main() {
 	}
 
 	// 6. ルーター・HTTP サーバー構築
-	router := deliveryHttp.NewRouter(cfg, keyUsecase, verifyUsecase, repo, proxyHandler)
+	healthState := deliveryHttp.NewHealthState()
+	router := deliveryHttp.NewRouter(cfg, keyUsecase, verifyUsecase, repo, proxyHandler, healthState)
 
 	server := &http.Server{
 		Addr:              ":" + cfg.Port,
@@ -234,6 +235,7 @@ func main() {
 	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
 	<-quit
 
+	healthState.SetShuttingDown(true)
 	log.Println("[tollgate] Shutting down gracefully...")
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()

@@ -14,7 +14,7 @@ import (
 	"github.com/kanmon-hq/tollgate/internal/usecase"
 )
 
-func NewRouter(cfg *config.Config, keyUsecase *usecase.KeyUsecase, verifyUsecase *usecase.VerifyUsecase, repo repository.KeyRepository, proxyHandler http.Handler) http.Handler {
+func NewRouter(cfg *config.Config, keyUsecase *usecase.KeyUsecase, verifyUsecase *usecase.VerifyUsecase, repo repository.KeyRepository, proxyHandler http.Handler, healthState ...*HealthState) http.Handler {
 	mux := http.NewServeMux()
 
 	// 1. Huma v2 OpenAPI 3.1 設定
@@ -90,7 +90,7 @@ func NewRouter(cfg *config.Config, keyUsecase *usecase.KeyUsecase, verifyUsecase
 	}
 
 	// 3. 各エンドポイントの登録
-	RegisterHealthHandler(api, repo)
+	RegisterHealthHandler(api, repo, healthState...)
 	RegisterMetricsHandler(api)
 	RegisterKeyHandlers(api, keyUsecase)
 	RegisterVerifyHandler(api, verifyUsecase)
