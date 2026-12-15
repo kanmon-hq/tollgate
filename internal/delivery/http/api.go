@@ -63,7 +63,12 @@ func NewRouter(cfg *config.Config, keyUsecase *usecase.KeyUsecase, verifyUsecase
 			authHeader := ctx.Header("Authorization")
 			var providedKey string
 			if strings.HasPrefix(authHeader, "Bearer ") {
-				providedKey = strings.TrimPrefix(authHeader, "Bearer ")
+				providedKey = strings.TrimSpace(strings.TrimPrefix(authHeader, "Bearer "))
+			} else if adminSecret := strings.TrimSpace(ctx.Header("X-Admin-Secret")); adminSecret != "" {
+				if strings.HasPrefix(adminSecret, "Bearer ") {
+					adminSecret = strings.TrimSpace(strings.TrimPrefix(adminSecret, "Bearer "))
+				}
+				providedKey = adminSecret
 			}
 
 			if !matchAnyAdminKey(providedKey, adminKeys) {
@@ -122,7 +127,7 @@ func matchAnyAdminKey(providedKey string, expectedKeys []string) bool {
 func setCORSHeaders(w http.ResponseWriter, origin string) {
 	w.Header().Set("Access-Control-Allow-Origin", origin)
 	w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
-	w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Admin-Secret, X-Tenant-ID, X-Service-ID")
+	w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Admin-Secret, X-Tenant-ID, X-Service-ID, X-User-ID")
 	w.Header().Set("Access-Control-Max-Age", "86400")
 }
 
