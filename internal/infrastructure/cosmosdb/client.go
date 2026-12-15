@@ -108,6 +108,23 @@ type CosmosDBRepository struct {
 
 var _ repository.KeyRepository = (*CosmosDBRepository)(nil)
 
+func newCosmosDBRepositoryFromClient(client *azcosmos.Client, database, container string) (*CosmosDBRepository, error) {
+	dbName := cmp.Or(database, "tollgate")
+	containerName_ := cmp.Or(container, "api_keys")
+
+	containerClient, err := client.NewContainer(dbName, containerName_)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create cosmos container client: %w", err)
+	}
+
+	return &CosmosDBRepository{
+		client:        client,
+		databaseName:  dbName,
+		containerName: containerName_,
+		container:     containerClient,
+	}, nil
+}
+
 // NewCosmosDBRepository は Azure Cosmos DB バックエンドの KeyRepository を初期化する。
 func NewCosmosDBRepository(endpoint, key, database, container string) (*CosmosDBRepository, error) {
 	if endpoint == "" {
@@ -127,20 +144,21 @@ func NewCosmosDBRepository(endpoint, key, database, container string) (*CosmosDB
 		return nil, fmt.Errorf("failed to create cosmos client: %w", err)
 	}
 
-	dbName := cmp.Or(database, "tollgate")
-	containerName_ := cmp.Or(container, "api_keys")
+	return newCosmosDBRepositoryFromClient(client, database, container)
+}
 
-	containerClient, err := client.NewContainer(dbName, containerName_)
-	if err != nil {
-		return nil, fmt.Errorf("failed to create cosmos container client: %w", err)
+// NewCosmosDBRepositoryFromConnectionString は接続文字列から Azure Cosmos DB バックエンドを初期化する。
+func NewCosmosDBRepositoryFromConnectionString(connectionString, database, container string) (*CosmosDBRepository, error) {
+	if strings.TrimSpace(connectionString) == "" {
+		return nil, errors.New("cosmosdb connection string is required")
 	}
 
-	return &CosmosDBRepository{
-		client:        client,
-		databaseName:  dbName,
-		containerName: containerName_,
-		container:     containerClient,
-	}, nil
+	client, err := azcosmos.NewClientFromConnectionString(connectionString, nil)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create cosmos client from connection string: %w", err)
+	}
+
+	return newCosmosDBRepositoryFromClient(client, database, container)
 }
 
 // PutKey は API キーを Cosmos DB に保存（または Upsert）する。

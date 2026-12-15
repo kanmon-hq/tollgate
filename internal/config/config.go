@@ -52,10 +52,11 @@ type Config struct {
 	SQLitePath       string // default: "./tollgate.db"
 
 	// Cosmos DB 接続設定 (DB_BACKEND=cosmosdb 時)
-	CosmosDBEndpoint  string // 例: "https://myaccount.documents.azure.com:443/"
-	CosmosDBKey       string // Azure Cosmos DB Primary/Secondary Key
-	CosmosDBDatabase  string // default: "tollgate"
-	CosmosDBContainer string // default: "api_keys"
+	CosmosDBEndpoint         string // 例: "https://myaccount.documents.azure.com:443/"
+	CosmosDBKey              string // Azure Cosmos DB Primary/Secondary Key
+	CosmosDBConnectionString string // 例: "AccountEndpoint=https://...;AccountKey=...;"
+	CosmosDBDatabase         string // default: "tollgate"
+	CosmosDBContainer        string // default: "api_keys"
 
 	// Firestore 接続設定 (DB_BACKEND=firestore 時)
 	FirestoreProjectID  string // Google Cloud Project ID
@@ -123,11 +124,12 @@ func Load() (*Config, error) {
 
 	cosmosEndpoint := os.Getenv("COSMOSDB_ENDPOINT")
 	cosmosKey := os.Getenv("COSMOSDB_KEY")
+	cosmosConnStr := os.Getenv("COSMOSDB_CONNECTION_STRING")
 	cosmosDB := cmp.Or(os.Getenv("COSMOSDB_DATABASE"), "tollgate")
 	cosmosContainer := cmp.Or(os.Getenv("COSMOSDB_CONTAINER"), "api_keys")
 
 	firestoreProjectID := os.Getenv("FIRESTORE_PROJECT_ID")
-	firestoreDatabaseID := cmp.Or(os.Getenv("FIRESTORE_DATABASE_ID"), "(default)")
+	firestoreDatabaseID := cmp.Or(os.Getenv("FIRESTORE_DATABASE_ID"), os.Getenv("FIRESTORE_DATABASE"), "(default)")
 	firestoreCollection := cmp.Or(os.Getenv("FIRESTORE_COLLECTION"), "api_keys")
 
 	// レートリミットバックエンド (memory | redis | valkey | two-tier | dynamodb, デフォルト: memory)
@@ -179,10 +181,11 @@ func Load() (*Config, error) {
 		RequireTenantID:     requireTenantID,
 		DBBackend:           dbBackend,
 		SQLitePath:          sqlitePath,
-		CosmosDBEndpoint:    cosmosEndpoint,
-		CosmosDBKey:         cosmosKey,
-		CosmosDBDatabase:    cosmosDB,
-		CosmosDBContainer:   cosmosContainer,
+		CosmosDBEndpoint:         cosmosEndpoint,
+		CosmosDBKey:              cosmosKey,
+		CosmosDBConnectionString: cosmosConnStr,
+		CosmosDBDatabase:         cosmosDB,
+		CosmosDBContainer:        cosmosContainer,
 		FirestoreProjectID:  firestoreProjectID,
 		FirestoreDatabaseID: firestoreDatabaseID,
 		FirestoreCollection: firestoreCollection,

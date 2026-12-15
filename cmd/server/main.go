@@ -69,12 +69,21 @@ func main() {
 	case "cosmosdb":
 		log.Printf("[tollgate] DB Backend: Azure Cosmos DB (Endpoint=%s, DB=%s, Container=%s)",
 			cfg.CosmosDBEndpoint, cfg.CosmosDBDatabase, cfg.CosmosDBContainer)
-		cosmosRepo, err := infraCosmos.NewCosmosDBRepository(
-			cfg.CosmosDBEndpoint,
-			cfg.CosmosDBKey,
-			cfg.CosmosDBDatabase,
-			cfg.CosmosDBContainer,
-		)
+		var cosmosRepo *infraCosmos.CosmosDBRepository
+		if cfg.CosmosDBConnectionString != "" {
+			cosmosRepo, err = infraCosmos.NewCosmosDBRepositoryFromConnectionString(
+				cfg.CosmosDBConnectionString,
+				cfg.CosmosDBDatabase,
+				cfg.CosmosDBContainer,
+			)
+		} else {
+			cosmosRepo, err = infraCosmos.NewCosmosDBRepository(
+				cfg.CosmosDBEndpoint,
+				cfg.CosmosDBKey,
+				cfg.CosmosDBDatabase,
+				cfg.CosmosDBContainer,
+			)
+		}
 		if err != nil {
 			log.Fatalf("[tollgate] Failed to initialize Azure Cosmos DB repository: %v", err)
 		}

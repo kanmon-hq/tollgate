@@ -130,12 +130,13 @@ tests/
 | `DYNAMODB_TABLE_NAME` | `TollgateAPIKeys` | No | DynamoDB table name |
 | `DYNAMODB_ENDPOINT` | *(AWS default)* | No | Fallbacks: `AWS_ENDPOINT_URL_DYNAMODB`, `AWS_ENDPOINT_URL` |
 | `DYNAMODB_TLS_SERVER_NAME` | *(empty)* | No | TLS SNI override for custom HTTPS endpoints |
-| `COSMOSDB_ENDPOINT` | *(empty)* | If `cosmosdb` | Azure Cosmos DB endpoint URL |
-| `COSMOSDB_KEY` | *(empty)* | If `cosmosdb` | Azure Cosmos DB key |
+| `COSMOSDB_CONNECTION_STRING` | *(empty)* | If `cosmosdb`* | Azure Cosmos DB connection string (alternative to endpoint + key) |
+| `COSMOSDB_ENDPOINT` | *(empty)* | If `cosmosdb`* | Azure Cosmos DB endpoint URL |
+| `COSMOSDB_KEY` | *(empty)* | If `cosmosdb`* | Azure Cosmos DB key |
 | `COSMOSDB_DATABASE` | `tollgate` | No | Cosmos DB database |
 | `COSMOSDB_CONTAINER` | `api_keys` | No | Cosmos DB container |
 | `FIRESTORE_PROJECT_ID` | *(empty)* | If `firestore` | GCP project ID |
-| `FIRESTORE_DATABASE_ID` | `(default)` | No | Firestore database ID |
+| `FIRESTORE_DATABASE_ID` | `(default)` | No | Firestore database ID (alias: `FIRESTORE_DATABASE`) |
 | `FIRESTORE_COLLECTION` | `api_keys` | No | Firestore collection |
 | `RATE_LIMIT_BACKEND` | `memory` | No | `memory`, `redis`, `valkey`, `two-tier` (`two_tier`/`tiered`), `dynamodb` |
 | `VALKEY_URL` / `REDIS_URL` | *(empty)* | No | Full Redis URL; overrides `REDIS_ADDR`/`PASSWORD`/`DB` |
